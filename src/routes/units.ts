@@ -400,3 +400,175 @@ unitsRouter.get('/:serialNumber/qr.png', async (req: Request, res: Response) => 
     res.status(500).json({ success: false, message: err.message });
   }
 });
+
+// POST submit electrician cashback claim (mobile scan)
+unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Response) => {
+  try {
+    let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
+    const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
+    const serialNumber = match ? match[0].toUpperCase() : rawSerial.toUpperCase();
+
+    const { electricianName, electricianPhone, electricianUpiId, amount } = req.body;
+    if (!electricianName || !electricianPhone || !electricianUpiId) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'electricianName, electricianPhone, and electricianUpiId are required' 
+      });
+    }
+
+    const claimData = {
+      electricianName: String(electricianName).trim(),
+      electricianPhone: String(electricianPhone).trim(),
+      electricianUpiId: String(electricianUpiId).trim(),
+      amount: Number(amount) || 50,
+      redeemAmount: Number(amount) || 50,
+      status: 'pending',
+      redeemStatus: 'pending',
+      claimedAt: new Date().toISOString()
+    };
+
+    let targetUnit: any = null;
+
+    if (isDatabaseConnected()) {
+      try {
+        targetUnit = await UnitModel.findOneAndUpdate(
+          { serialNumber },
+          { 
+            $set: { 
+              electricianClaim: claimData 
+            } 
+          },
+          { new: true }
+        ).lean();
+      } catch (mongoErr: any) {
+        console.warn('MongoDB claim-cashback update warning:', mongoErr.message);
+      }
+    }
+
+    if (!targetUnit) {
+      targetUnit = db.updateUnit(serialNumber, {
+        electricianClaim: claimData as any
+      });
+    }
+
+    // Auto-create unit if not in database yet (just like register-warranty does)
+    if (!targetUnit) {
+      const defaultProduct = db.getProducts()[0];
+      const now = new Date();
+      const expiry = new Date(now);
+      expiry.setFullYear(expiry.getFullYear() + 2);
+
+      const newUnit: any = {
+        id: `unit-${serialNumber}`,
+        serialNumber,
+        batchId: `batch-auto-${serialNumber.slice(-8)}`,
+        batchNumber: serialNumber.includes('-B') ? `GA-B${serialNumber.split('-B')[1]?.split('-')[0] || '20261109-002'}` : 'GA-B20261109-002',
+        productId: defaultProduct?.id || 'prod-active-air-1200',
+        productName: defaultProduct?.name || 'Grand Air Active Air Ceiling Fan (1200mm / 48")',
+        modelNumber: defaultProduct?.modelNumber || 'Active Air 1200mm',
+        category: 'ceiling_fan',
+        manufacturingDate: now.toISOString(),
+        plantLocation: 'Grand Air Main Plant #1 (Coimbatore)',
+        inspectorName: 'K. Rajesh (Lead QC Auditor)',
+        qcPassed: true,
+        qcStamp: 'QC-PASSED-ISO9001',
+        status: 'manufactured',
+        verificationCode: '8K92-M4P7',
+        qrPayload: JSON.stringify({
+          org: 'Grand Air Electronics Pvt Ltd',
+          brand: 'Grand Air',
+          product: defaultProduct?.name || 'Grand Air Active Air Ceiling Fan (1200mm / 48")',
+          model: defaultProduct?.modelNumber || 'Active Air 1200mm',
+          sn: serialNumber,
+          verifyUrl: `http://localhost:5174/?verify=${serialNumber}`
+        }),
+        specsSnapshot: defaultProduct?.specs || {
+          sweepMm: 1200,
+          rpm: 370,
+          powerWatts: 55,
+          color: 'Glossy Rich Brown / Black',
+          warrantyMonths: 24
+        },
+        warrantyExpiryDate: expiry.toISOString(),
+        notes: 'Electrician cashback claim submitted via mobile scan',
+        scannedCount: 1,
+        lastScannedAt: now.toISOString(),
+        electricianClaim: claimData
+      };
+
+      db.addUnits([newUnit]);
+      if (isDatabaseConnected()) {
+        try {
+          await UnitModel.create(newUnit);
+        } catch (e) {}
+      }
+      targetUnit = newUnit;
+    }
+
+    console.log(`⚡ [ELECTRICIAN CLAIM] Recorded claim for ${serialNumber} by ${electricianName} (${electricianUpiId})`);
+
+    res.json({
+      success: true,
+      message: 'Cashback claim submitted successfully! Details sent to Admin portal for approval.',
+      data: claimData,
+      unit: targetUnit
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST approve electrician cashback claim (Admin 1-click action)
+unitsRouter.post('/:serialNumber/approve-cashback', async (req: Request, res: Response) => {
+  try {
+    let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
+    const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
+    const serialNumber = match ? match[0].toUpperCase() : rawSerial.toUpperCase();
+
+    let unit: any = null;
+    if (isDatabaseConnected()) {
+      unit = await UnitModel.findOne({ serialNumber }).lean();
+    }
+    if (!unit) {
+      unit = db.getUnitBySerial(serialNumber);
+    }
+
+    if (!unit) {
+      return res.status(404).json({ success: false, message: 'Unit not found' });
+    }
+
+    const currentClaim = unit.electricianClaim || {};
+    const utrNumber = `GA-UTR-${Math.floor(100000 + Math.random() * 900000)}`;
+    const nowIso = new Date().toISOString();
+
+    const approvedClaim = {
+      ...currentClaim,
+      status: 'approved',
+      redeemStatus: 'approved',
+      utrNumber,
+      approvedAt: nowIso
+    };
+
+    if (isDatabaseConnected()) {
+      await UnitModel.findOneAndUpdate(
+        { serialNumber },
+        { $set: { electricianClaim: approvedClaim } }
+      );
+    }
+
+    const updated = db.updateUnit(serialNumber, {
+      electricianClaim: approvedClaim as any
+    });
+
+    console.log(`✅ [CASHBACK APPROVED] Admin approved ₹${approvedClaim.amount || 50} for ${serialNumber} -> UTR: ${utrNumber}`);
+
+    res.json({
+      success: true,
+      message: `Cashback ₹${approvedClaim.amount || 50} approved and released to ${approvedClaim.electricianUpiId || 'UPI'}!`,
+      data: approvedClaim,
+      unit: updated || { ...unit, electricianClaim: approvedClaim }
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});

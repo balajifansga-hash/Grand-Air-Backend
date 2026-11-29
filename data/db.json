@@ -130,25 +130,37 @@
       },
       "warrantyExpiryDate": "2028-11-09T19:07:37.848Z",
       "notes": "Batch GA-B20261110-001 production run",
-      "scannedCount": 2,
-      "lastScannedAt": "2026-11-09T19:10:19.292Z",
+      "scannedCount": 22,
+      "lastScannedAt": "2026-11-29T12:39:12.976Z",
       "warrantyRegistration": {
-        "customerName": "Rahul Sharma",
-        "customerPhone": "9876543210",
-        "customerEmail": "rahul.sharma@gmail.com",
-        "customerUpiId": "rahul.sharma@okhdfcbank",
+        "customerName": "balajifansGA",
+        "customerPhone": "3938739938",
+        "customerEmail": "balajifansga@gmail.com",
+        "customerUpiId": "",
         "redeemAmount": 150,
         "redeemStatus": "Processing",
-        "customerCity": "Grand Air Direct Customer",
-        "dealerName": "Official Grand Air Verification Portal",
-        "invoiceNumber": "INV-421138",
-        "registeredAt": "2026-11-09T19:10:21.138Z"
+        "customerCity": "testing",
+        "dealerName": "Grand Air Box Packaging QR Scan",
+        "invoiceNumber": "INV-462176",
+        "registeredAt": "2026-11-29T12:14:22.177Z"
+      },
+      "electricianClaim": {
+        "electricianName": "Murugan Electricals",
+        "electricianPhone": "9842012345",
+        "electricianUpiId": "9842012345@upi",
+        "amount": 50,
+        "redeemAmount": 50,
+        "status": "approved",
+        "redeemStatus": "approved",
+        "claimedAt": "2026-11-29T13:23:05.874Z",
+        "utrNumber": "GA-UTR-384771",
+        "approvedAt": "2026-11-29T13:23:52.718Z"
       }
     }
   ],
   "meta": {
     "initializedAt": "2026-11-09T10:00:00.000Z",
-    "lastSavedAt": "2026-11-09T19:10:21.138Z",
+    "lastSavedAt": "2026-11-29T13:23:52.789Z",
     "version": "3.0.0"
   }
 }

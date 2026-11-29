@@ -76,7 +76,8 @@ verifyRouter.get('/:serialNumber', async (req: Request, res: Response) => {
         },
         verificationCount: unit.scannedCount,
         lastScannedAt: unit.lastScannedAt,
-        warrantyRegistration: unit.warrantyRegistration
+        warrantyRegistration: unit.warrantyRegistration,
+        electricianClaim: unit.electricianClaim
       }
     });
   } catch (err: any) {

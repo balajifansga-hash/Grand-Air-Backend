@@ -42,6 +42,16 @@ export interface IUnit extends Document {
     invoiceNumber?: string;
     registeredAt: string;
   };
+  electricianClaim?: {
+    electricianName: string;
+    electricianPhone: string;
+    electricianUpiId: string;
+    amount: number;
+    status: string;
+    utrNumber?: string;
+    claimedAt: string;
+    approvedAt?: string;
+  };
 }
 
 const UnitSchema = new Schema<IUnit>({
@@ -84,6 +94,18 @@ const UnitSchema = new Schema<IUnit>({
     dealerName: String,
     invoiceNumber: String,
     registeredAt: String
+  },
+  electricianClaim: {
+    electricianName: String,
+    electricianPhone: String,
+    electricianUpiId: String,
+    amount: { type: Number, default: 50 },
+    redeemAmount: { type: Number, default: 50 },
+    status: { type: String, default: 'pending' },
+    redeemStatus: { type: String, default: 'pending' },
+    utrNumber: String,
+    claimedAt: String,
+    approvedAt: String
   }
 }, { timestamps: true });
 

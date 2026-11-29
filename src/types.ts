@@ -59,6 +59,17 @@ export interface WarrantyRegistration {
   registeredAt: string;
 }
 
+export interface ElectricianClaim {
+  electricianName: string;
+  electricianPhone: string;
+  electricianUpiId: string;
+  amount: number;
+  status: 'pending' | 'approved' | 'rejected';
+  utrNumber?: string;
+  claimedAt: string;
+  approvedAt?: string;
+}
+
 export interface ProductUnit {
   id: string;
   serialNumber: string;
@@ -89,6 +100,7 @@ export interface ProductUnit {
   scannedCount: number;
   lastScannedAt?: string;
   warrantyRegistration?: WarrantyRegistration;
+  electricianClaim?: ElectricianClaim;
 }
 
 export interface ManufacturingBatch {
