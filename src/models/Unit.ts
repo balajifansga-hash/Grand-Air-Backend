@@ -27,6 +27,7 @@ export interface IUnit extends Document {
     warrantyMonths: number;
   };
   warrantyExpiryDate: string;
+  electricianAmount?: number;
   notes?: string;
   scannedCount: number;
   lastScannedAt?: string;
@@ -80,6 +81,7 @@ const UnitSchema = new Schema<IUnit>({
     warrantyMonths: { type: Number, default: 24 }
   },
   warrantyExpiryDate: { type: String, required: true },
+  electricianAmount: { type: Number, default: 50 },
   notes: { type: String },
   scannedCount: { type: Number, default: 0 },
   lastScannedAt: { type: String },

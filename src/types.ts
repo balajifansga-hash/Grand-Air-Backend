@@ -28,7 +28,8 @@ export interface Product {
   name: string;
   category: ProductCategory;
   description: string;
-  price: number;
+  price?: number;
+  electricianAmount?: number;
   imageUrl: string;
   specs: ProductSpecs;
   status: ProductStatus;
@@ -96,6 +97,7 @@ export interface ProductUnit {
     warrantyMonths: number;
   };
   warrantyExpiryDate: string;
+  electricianAmount?: number;
   notes?: string;
   scannedCount: number;
   lastScannedAt?: string;

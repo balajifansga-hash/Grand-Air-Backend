@@ -131,6 +131,7 @@ export async function manufactureProductBatch(params: ManufactureParams): Promis
         warrantyMonths: product.specs.warrantyMonths
       },
       warrantyExpiryDate: expiry.toISOString(),
+      electricianAmount: product.electricianAmount !== undefined ? Number(product.electricianAmount) : 50,
       notes: params.notes || `Batch ${batchNumber} production run`,
       scannedCount: 0
     };

@@ -76,6 +76,7 @@ verifyRouter.get('/:serialNumber', async (req: Request, res: Response) => {
         },
         verificationCount: unit.scannedCount,
         lastScannedAt: unit.lastScannedAt,
+        electricianAmount: unit.electricianAmount !== undefined ? Number(unit.electricianAmount) : 50,
         warrantyRegistration: unit.warrantyRegistration,
         electricianClaim: unit.electricianClaim
       }

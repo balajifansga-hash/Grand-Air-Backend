@@ -47,7 +47,7 @@ productsRouter.get('/:id', async (req: Request, res: Response) => {
 // POST new product
 productsRouter.post('/', async (req: Request, res: Response) => {
   try {
-    const { name, category, sku, modelNumber, description, price, imageUrl, specs, status } = req.body;
+    const { name, category, sku, modelNumber, description, price, electricianAmount, imageUrl, specs, status } = req.body;
     if (!name || !category) {
       return res.status(400).json({ success: false, message: 'Name and category are required' });
     }
@@ -58,7 +58,8 @@ productsRouter.post('/', async (req: Request, res: Response) => {
       sku: sku || `GA-${category.substring(0, 2).toUpperCase()}-${Date.now().toString().slice(-4)}`,
       modelNumber: modelNumber || `GA-MODEL-${Date.now().toString().slice(-4)}`,
       description: description || '',
-      price: Number(price) || 2499,
+      price: Number(price) || 0,
+      electricianAmount: electricianAmount !== undefined && electricianAmount !== '' ? Number(electricianAmount) : 50,
       imageUrl: imageUrl || '/active-air-fan.jpg',
       specs: specs || {
         sweepMm: 1200,

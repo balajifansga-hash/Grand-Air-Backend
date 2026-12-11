@@ -8,7 +8,8 @@ export interface IProduct extends Document {
   name: string;
   category: ProductCategory;
   description: string;
-  price: number;
+  price?: number;
+  electricianAmount?: number;
   imageUrl: string;
   specs: ProductSpecs;
   status: ProductStatus;
@@ -25,7 +26,8 @@ const ProductSchema = new Schema<IProduct>({
   name: { type: String, required: true },
   category: { type: String, required: true, default: 'ceiling_fan' },
   description: { type: String, default: '' },
-  price: { type: Number, default: 2499 },
+  price: { type: Number, default: 0 },
+  electricianAmount: { type: Number, default: 50 },
   imageUrl: { type: String, default: '/active-air-fan.jpg' },
   specs: {
     sweepMm: { type: Number, required: true, default: 1200 },

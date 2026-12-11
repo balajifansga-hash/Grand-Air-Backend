@@ -416,12 +416,25 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
       });
     }
 
+    // Resolve the unit's configured electrician cashback amount (from product/unit)
+    let existingUnit: any = null;
+    if (isDatabaseConnected()) {
+      existingUnit = await UnitModel.findOne({ serialNumber }).lean();
+    }
+    if (!existingUnit) {
+      existingUnit = db.getUnitBySerial(serialNumber);
+    }
+    const resolvedAmount =
+      existingUnit?.electricianAmount !== undefined
+        ? Number(existingUnit.electricianAmount)
+        : Number(amount) || 50;
+
     const claimData = {
       electricianName: String(electricianName).trim(),
       electricianPhone: String(electricianPhone).trim(),
       electricianUpiId: String(electricianUpiId).trim(),
-      amount: Number(amount) || 50,
-      redeemAmount: Number(amount) || 50,
+      amount: resolvedAmount,
+      redeemAmount: resolvedAmount,
       status: 'pending',
       redeemStatus: 'pending',
       claimedAt: new Date().toISOString()
