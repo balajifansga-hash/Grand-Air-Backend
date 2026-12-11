@@ -59,10 +59,12 @@ export async function manufactureProductBatch(params: ManufactureParams): Promis
   const yearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
   const day = String(now.getDate()).padStart(2, '0');
 
-  let batchSeq = db.getBatches().length + 1;
+  let batchSeq = 1;
   if (isDatabaseConnected()) {
     const mongoBatchCount = await BatchModel.countDocuments();
-    batchSeq = Math.max(batchSeq, mongoBatchCount + 1);
+    batchSeq = mongoBatchCount + 1;
+  } else {
+    batchSeq = db.getBatches().length + 1;
   }
 
   const batchNumber = `GA-B${yearMonth}${day}-${String(batchSeq).padStart(3, '0')}`;
@@ -73,10 +75,11 @@ export async function manufactureProductBatch(params: ManufactureParams): Promis
   const assemblyLine = params.assemblyLine || 'Line 1 - Active Air Ceiling Fan Assembly';
   const inspectorName = params.inspectorName || 'K. Rajesh (Lead QC Auditor)';
 
-  let catUnitsCount = db.getUnits().filter(u => u.category === product.category).length;
+  let catUnitsCount = 0;
   if (isDatabaseConnected()) {
-    const mongoUnitCount = await UnitModel.countDocuments({ category: product.category });
-    catUnitsCount = Math.max(catUnitsCount, mongoUnitCount);
+    catUnitsCount = await UnitModel.countDocuments({ category: product.category });
+  } else {
+    catUnitsCount = db.getUnits().filter(u => u.category === product.category).length;
   }
 
   const newUnits: ProductUnit[] = [];
