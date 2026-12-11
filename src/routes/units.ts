@@ -436,6 +436,20 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
       defaultProduct = db.getProducts()[0];
     }
 
+    // Enforce strict 1-time claim lock per fan serial number
+    if (
+      existingUnit?.electricianClaim &&
+      (existingUnit.electricianClaim.electricianName || existingUnit.electricianClaim.electricianPhone)
+    ) {
+      return res.status(409).json({
+        success: false,
+        alreadyClaimed: true,
+        message: `Cashback for serial ${serialNumber} has already been claimed by ${
+          existingUnit.electricianClaim.electricianName || 'another electrician'
+        }. Each fan can only be claimed once!`
+      });
+    }
+
     const resolvedAmount =
       existingUnit?.electricianAmount !== undefined
         ? Number(existingUnit.electricianAmount)
