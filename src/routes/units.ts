@@ -4,6 +4,7 @@ import { db } from '../data/db.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { UnitModel } from '../models/Unit.js';
 import { BatchModel } from '../models/Batch.js';
+import { ProductModel } from '../models/Product.js';
 import { UnitStatus } from '../types.js';
 import { emailService } from '../services/email.js';
 
@@ -416,17 +417,30 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
       });
     }
 
-    // Resolve the unit's configured electrician cashback amount (from product/unit)
+    // Resolve the unit's configured electrician cashback amount (from unit or product)
     let existingUnit: any = null;
+    let defaultProduct: any = null;
     if (isDatabaseConnected()) {
       existingUnit = await UnitModel.findOne({ serialNumber }).lean();
+      if (existingUnit?.productId) {
+        defaultProduct = await ProductModel.findOne({ id: existingUnit.productId }).lean();
+      }
+      if (!defaultProduct) {
+        defaultProduct = await ProductModel.findOne().lean();
+      }
     }
     if (!existingUnit) {
       existingUnit = db.getUnitBySerial(serialNumber);
     }
+    if (!defaultProduct) {
+      defaultProduct = db.getProducts()[0];
+    }
+
     const resolvedAmount =
       existingUnit?.electricianAmount !== undefined
         ? Number(existingUnit.electricianAmount)
+        : defaultProduct?.electricianAmount !== undefined
+        ? Number(defaultProduct.electricianAmount)
         : Number(amount) || 50;
 
     const claimData = {
@@ -466,7 +480,6 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
 
     // Auto-create unit if not in database yet (just like register-warranty does)
     if (!targetUnit) {
-      const defaultProduct = db.getProducts()[0];
       const now = new Date();
       const expiry = new Date(now);
       expiry.setFullYear(expiry.getFullYear() + 2);
@@ -487,14 +500,7 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
         qcStamp: 'QC-PASSED-ISO9001',
         status: 'manufactured',
         verificationCode: '8K92-M4P7',
-        qrPayload: JSON.stringify({
-          org: 'Grand Air Electronics Pvt Ltd',
-          brand: 'Grand Air',
-          product: defaultProduct?.name || 'Grand Air Active Air Ceiling Fan (1200mm / 48")',
-          model: defaultProduct?.modelNumber || 'Active Air 1200mm',
-          sn: serialNumber,
-          verifyUrl: `http://localhost:5174/?verify=${serialNumber}`
-        }),
+        qrPayload: serialNumber,
         specsSnapshot: defaultProduct?.specs || {
           sweepMm: 1200,
           rpm: 370,
@@ -503,6 +509,7 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
           warrantyMonths: 24
         },
         warrantyExpiryDate: expiry.toISOString(),
+        electricianAmount: resolvedAmount,
         notes: 'Electrician cashback claim submitted via mobile scan',
         scannedCount: 1,
         lastScannedAt: now.toISOString(),
