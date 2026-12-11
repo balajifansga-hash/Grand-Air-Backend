@@ -308,6 +308,25 @@ unitsRouter.post('/:serialNumber/register-warranty', async (req: Request, res: R
       return res.status(400).json({ success: false, message: 'customerName and customerPhone are required' });
     }
 
+    // Enforce strict 1-time warranty registration lock per fan serial number
+    let existingUnit: any = null;
+    if (isDatabaseConnected()) {
+      existingUnit = await UnitModel.findOne({ serialNumber }).lean();
+    }
+    if (!existingUnit) {
+      existingUnit = db.getUnitBySerial(serialNumber);
+    }
+    if (
+      existingUnit?.warrantyRegistration &&
+      (existingUnit.warrantyRegistration.customerName || existingUnit.warrantyRegistration.customerPhone)
+    ) {
+      return res.status(409).json({
+        success: false,
+        alreadyRegistered: true,
+        message: `This serial number (${serialNumber}) is already registered for warranty! Each fan can only be registered once.`
+      });
+    }
+
     const registration = {
       customerName,
       customerPhone,
