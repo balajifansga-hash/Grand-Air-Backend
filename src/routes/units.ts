@@ -498,9 +498,7 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
       return res.status(409).json({
         success: false,
         alreadyClaimed: true,
-        message: `Cashback for serial ${serialNumber} has already been claimed by ${
-          existingUnit.electricianClaim.electricianName || 'another electrician'
-        }. Each fan can only be claimed once!`
+        message: `This token (${serialNumber}) is already used! Claimed by an electrician.`
       });
     }
 
