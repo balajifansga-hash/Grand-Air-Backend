@@ -132,6 +132,60 @@ unitsRouter.get('/customer/:identifier', async (req: Request, res: Response) => 
   }
 });
 
+// GET all cashback claims registered under a specific electrician mobile number
+unitsRouter.get('/electrician/:phone', async (req: Request, res: Response) => {
+  try {
+    const cleanPhone = String(req.params.phone || '').trim();
+    if (!cleanPhone) {
+      return res.json({ success: true, count: 0, data: [] });
+    }
+
+    let matchingUnits: any[] = [];
+
+    if (isDatabaseConnected()) {
+      try {
+        matchingUnits = await UnitModel.find({
+          'electricianClaim.electricianPhone': cleanPhone
+        })
+          .sort({ 'electricianClaim.claimedAt': -1, createdAt: -1 })
+          .lean();
+      } catch (err: any) {
+        console.warn('MongoDB electrician claims query warning:', err.message);
+      }
+    }
+
+    if (!matchingUnits || matchingUnits.length === 0) {
+      const allUnits = db.getUnits();
+      matchingUnits = allUnits.filter(
+        u => String(u.electricianClaim?.electricianPhone || '').trim() === cleanPhone
+      );
+    }
+
+    const claims = matchingUnits
+      .filter(u => !!u.electricianClaim)
+      .map(u => ({
+        id: `claim-${u.serialNumber}`,
+        serialNumber: u.serialNumber,
+        productName: u.productName,
+        modelNumber: u.modelNumber,
+        batchNumber: u.batchNumber,
+        amount: Number(u.electricianClaim.amount ?? u.electricianClaim.redeemAmount ?? u.electricianAmount ?? 50),
+        claimedAt: u.electricianClaim.claimedAt || u.createdAt || new Date().toISOString(),
+        status: u.electricianClaim.status === 'approved' ? 'credited' : 'processing',
+        utrNumber: u.electricianClaim.utrNumber || 'PENDING-APPROVAL',
+        upiId: u.electricianClaim.electricianUpiId || cleanPhone
+      }));
+
+    res.json({
+      success: true,
+      count: claims.length,
+      data: claims
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // POST sync units and batches from frontend/local storage
 unitsRouter.post('/sync', async (req: Request, res: Response) => {
   try {
