@@ -327,17 +327,19 @@ unitsRouter.post('/:serialNumber/register-warranty', async (req: Request, res: R
       });
     }
 
+    const now = new Date();
+    const warrantyMonths = Number(existingUnit?.specsSnapshot?.warrantyMonths) || 24;
+    const expiryFromActivation = new Date(now);
+    expiryFromActivation.setMonth(expiryFromActivation.getMonth() + warrantyMonths);
+
     const registration = {
       customerName,
       customerPhone,
       customerEmail: customerEmail || '',
-      customerUpiId: customerUpiId || '',
-      redeemAmount: Number(redeemAmount) || 150,
-      redeemStatus: 'Processing',
-      customerCity: customerCity || 'Online Customer',
+      customerCity: customerCity || '',
       dealerName: dealerName || 'Authorized Grand Air Dealer',
       invoiceNumber: invoiceNumber || `INV-${Date.now().toString().slice(-6)}`,
-      registeredAt: new Date().toISOString()
+      registeredAt: now.toISOString()
     };
 
     let targetUnit: any = null;
@@ -349,6 +351,7 @@ unitsRouter.post('/:serialNumber/register-warranty', async (req: Request, res: R
           { 
             $set: { 
               status: 'sold',
+              warrantyExpiryDate: expiryFromActivation.toISOString(),
               warrantyRegistration: registration
             } 
           },
@@ -362,6 +365,7 @@ unitsRouter.post('/:serialNumber/register-warranty', async (req: Request, res: R
     if (!targetUnit) {
       targetUnit = db.updateUnit(serialNumber, {
         status: 'sold',
+        warrantyExpiryDate: expiryFromActivation.toISOString(),
         warrantyRegistration: registration
       });
     }
