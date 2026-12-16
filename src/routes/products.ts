@@ -3,11 +3,12 @@ import mongoose from 'mongoose';
 import { db } from '../data/db.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { ProductModel } from '../models/Product.js';
+import { requireAdmin } from '../middleware/auth.js';
 
 export const productsRouter = Router();
 
 // GET all products
-productsRouter.get('/', async (_req: Request, res: Response) => {
+productsRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
   try {
     if (isDatabaseConnected()) {
       const mongoProducts = await ProductModel.find().lean();
@@ -25,7 +26,7 @@ productsRouter.get('/', async (_req: Request, res: Response) => {
 });
 
 // GET single product
-productsRouter.get('/:id', async (req: Request, res: Response) => {
+productsRouter.get('/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id);
     if (isDatabaseConnected()) {
@@ -45,7 +46,7 @@ productsRouter.get('/:id', async (req: Request, res: Response) => {
 });
 
 // POST new product
-productsRouter.post('/', async (req: Request, res: Response) => {
+productsRouter.post('/', requireAdmin, async (req: Request, res: Response) => {
   try {
     const { name, category, sku, modelNumber, description, price, electricianAmount, imageUrl, specs, status } = req.body;
     if (!name || !category) {
@@ -89,7 +90,7 @@ productsRouter.post('/', async (req: Request, res: Response) => {
 });
 
 // PUT update product
-productsRouter.put('/:id', async (req: Request, res: Response) => {
+productsRouter.put('/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id);
     let updated: any = null;
@@ -122,7 +123,7 @@ productsRouter.put('/:id', async (req: Request, res: Response) => {
 });
 
 // DELETE product
-productsRouter.delete('/:id', async (req: Request, res: Response) => {
+productsRouter.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id);
     if (isDatabaseConnected()) {

@@ -7,6 +7,8 @@ import { batchesRouter } from './routes/batches.js';
 import { unitsRouter } from './routes/units.js';
 import { verifyRouter } from './routes/verify.js';
 import { analyticsRouter } from './routes/analytics.js';
+import { authRouter } from './routes/auth.js';
+import { requireAdmin } from './middleware/auth.js';
 import { ProductModel } from './models/Product.js';
 import { BatchModel } from './models/Batch.js';
 import { UnitModel } from './models/Unit.js';
@@ -65,7 +67,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 // 1-Click Database Reset (Wipes all QR Units & Batches, Keeps Products Intact!)
-app.all('/api/clear-all', async (_req, res) => {
+app.post('/api/clear-all', requireAdmin, async (_req, res) => {
   try {
     db.clearAll();
     if (isDatabaseConnected()) {
@@ -91,13 +93,14 @@ app.all('/api/clear-all', async (_req, res) => {
 });
 
 // 1-Click Database Backup Download
-app.get('/api/backup', (_req, res) => {
+app.get('/api/backup', requireAdmin, (_req, res) => {
   const dbPath = db.getDbFilePath();
   const dateStr = new Date().toISOString().split('T')[0];
   res.download(dbPath, `GrandAir-Factory-DB-Backup-${dateStr}.json`);
 });
 
 // API Routes
+app.use('/api/auth', authRouter);
 app.use('/api/products', productsRouter);
 app.use('/api/batches', batchesRouter);
 app.use('/api/units', unitsRouter);
@@ -114,7 +117,7 @@ app.get('/api/emails', (_req, res) => {
 });
 
 // Diagnostic endpoint to test live Gmail SMTP delivery directly in the browser
-app.get('/api/test-email', async (req, res) => {
+app.get('/api/test-email', requireAdmin, async (req, res) => {
   const targetEmail = String(req.query.to || 'balajifansga@gmail.com');
   console.log(`🧪 [TEST-EMAIL] Triggering direct SMTP connection test to: ${targetEmail}`);
   try {

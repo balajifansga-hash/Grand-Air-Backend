@@ -4,11 +4,12 @@ import { isDatabaseConnected } from '../config/db.js';
 import { BatchModel } from '../models/Batch.js';
 import { UnitModel } from '../models/Unit.js';
 import { manufactureProductBatch } from '../services/manufacturing.js';
+import { requireAdmin } from '../middleware/auth.js';
 
 export const batchesRouter = Router();
 
 // GET all batches
-batchesRouter.get('/', async (_req: Request, res: Response) => {
+batchesRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
   try {
     if (isDatabaseConnected()) {
       const mongoBatches = await BatchModel.find().sort({ createdAt: -1 }).lean();
@@ -22,7 +23,7 @@ batchesRouter.get('/', async (_req: Request, res: Response) => {
 });
 
 // GET single batch by ID
-batchesRouter.get('/:id', async (req: Request, res: Response) => {
+batchesRouter.get('/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
     const batchId = String(req.params.id);
 
@@ -48,7 +49,7 @@ batchesRouter.get('/:id', async (req: Request, res: Response) => {
 });
 
 // POST manufacture new batch of fans (e.g., 5 Ceiling Fans)
-batchesRouter.post('/manufacture', async (req: Request, res: Response) => {
+batchesRouter.post('/manufacture', requireAdmin, async (req: Request, res: Response) => {
   try {
     const { productId, quantity, plantLocation, assemblyLine, inspectorName, notes } = req.body;
     if (!productId || !quantity) {

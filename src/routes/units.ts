@@ -7,11 +7,12 @@ import { BatchModel } from '../models/Batch.js';
 import { ProductModel } from '../models/Product.js';
 import { UnitStatus } from '../types.js';
 import { emailService } from '../services/email.js';
+import { requireAdmin } from '../middleware/auth.js';
 
 export const unitsRouter = Router();
 
 // GET all units with optional query filters
-unitsRouter.get('/', async (req: Request, res: Response) => {
+unitsRouter.get('/', requireAdmin, async (req: Request, res: Response) => {
   try {
     const { batchId, productId, status, search } = req.query;
 
@@ -187,7 +188,7 @@ unitsRouter.get('/electrician/:phone', async (req: Request, res: Response) => {
 });
 
 // POST sync units and batches from frontend/local storage
-unitsRouter.post('/sync', async (req: Request, res: Response) => {
+unitsRouter.post('/sync', requireAdmin, async (req: Request, res: Response) => {
   try {
     const { units, batches, products } = req.body;
     if (Array.isArray(units) && units.length > 0) {
@@ -234,7 +235,7 @@ unitsRouter.post('/sync', async (req: Request, res: Response) => {
 });
 
 // GET single unit by serial number
-unitsRouter.get('/:serialNumber', async (req: Request, res: Response) => {
+unitsRouter.get('/:serialNumber', requireAdmin, async (req: Request, res: Response) => {
   try {
     const serialNumber = String(req.params.serialNumber).toUpperCase();
 
@@ -256,7 +257,7 @@ unitsRouter.get('/:serialNumber', async (req: Request, res: Response) => {
 });
 
 // PATCH update unit lifecycle status
-unitsRouter.patch('/:serialNumber/status', async (req: Request, res: Response) => {
+unitsRouter.patch('/:serialNumber/status', requireAdmin, async (req: Request, res: Response) => {
   try {
     const serialNumber = String(req.params.serialNumber).toUpperCase();
     const { status, notes } = req.body;
@@ -628,7 +629,7 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
 });
 
 // POST approve electrician cashback claim (Admin 1-click action)
-unitsRouter.post('/:serialNumber/approve-cashback', async (req: Request, res: Response) => {
+unitsRouter.post('/:serialNumber/approve-cashback', requireAdmin, async (req: Request, res: Response) => {
   try {
     let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
     const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
