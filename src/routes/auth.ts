@@ -1,20 +1,21 @@
 import { Router, Request, Response } from 'express';
 import {
   AuthenticatedRequest,
-  isAdminAuthConfigured,
-  requireAdmin,
-  signAdminToken,
-  verifyAdminCredentials
+  authenticateUserCredentials,
+  isAuthConfigured,
+  requireAuth,
+  signAuthToken
 } from '../middleware/auth.js';
+import { loginRateLimiter } from '../middleware/rateLimit.js';
 
 export const authRouter = Router();
 
-// POST /api/auth/login
-authRouter.post('/login', (req: Request, res: Response) => {
-  if (!isAdminAuthConfigured()) {
+// POST /api/auth/login (rate-limited)
+authRouter.post('/login', loginRateLimiter, (req: Request, res: Response) => {
+  if (!isAuthConfigured()) {
     res.status(503).json({
       success: false,
-      message: 'Server admin credentials are not configured. Set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH.'
+      message: 'Server authentication is not configured. Set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH.'
     });
     return;
   }
@@ -22,34 +23,32 @@ authRouter.post('/login', (req: Request, res: Response) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!username || !password) {
-    res.status(400).json({ success: false, message: 'Username and password are required.' });
+  if (!username || !password || username.length > 64 || password.length > 128) {
+    res.status(400).json({ success: false, message: 'Valid username and password are required.' });
     return;
   }
 
-  if (!verifyAdminCredentials(username, password)) {
+  const user = authenticateUserCredentials(username, password);
+  if (!user) {
     res.status(401).json({ success: false, message: 'Invalid User ID or Password.' });
     return;
   }
 
-  const token = signAdminToken(username);
+  const token = signAuthToken(user.username, user.role);
   res.json({
     success: true,
     token,
-    user: {
-      username,
-      role: 'admin'
-    }
+    user
   });
 });
 
 // GET /api/auth/me - verify active session token server-side
-authRouter.get('/me', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   res.json({
     success: true,
     user: {
-      username: req.adminUser?.sub || 'admin',
-      role: req.adminUser?.role || 'admin'
+      username: req.authUser?.sub || 'admin',
+      role: req.authUser?.role || 'admin'
     }
   });
 });

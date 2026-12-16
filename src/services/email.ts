@@ -25,36 +25,29 @@ export interface EmailRecord {
 
 const EMAIL_LOG_FILE = path.resolve(process.cwd(), 'data', 'email_logs.json');
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()) && email.length <= 254;
+}
+
+function maskUpi(upi?: string): string | undefined {
+  if (!upi) return undefined;
+  const clean = upi.trim();
+  if (clean.length <= 4) return '****';
+  return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+}
+
 function getEmailCredentials() {
-  let user = (process.env.EMAIL_USER || process.env.MANAGEMENT_EMAIL || 'balajifansga@gmail.com').trim();
-  let pass = (process.env.EMAIL_PASS || process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
-
-  if (!pass) {
-    try {
-      const envPaths = [
-        path.resolve(process.cwd(), '.env'),
-        path.resolve(process.cwd(), 'grand-air-backend', '.env'),
-        'c:\\Users\\balam\\Documents\\grand-air-backend\\.env',
-        'c:\\Users\\balam\\Documents\\grand-air-frontend\\grand-air-backend\\.env'
-      ];
-      for (const ep of envPaths) {
-        if (fs.existsSync(ep)) {
-          const raw = fs.readFileSync(ep, 'utf-8');
-          const mPass = raw.match(/EMAIL_PASS\s*=\s*([^\r\n]+)/);
-          if (mPass && mPass[1]) pass = mPass[1].trim().replace(/\s+/g, '');
-          const mUser = raw.match(/EMAIL_USER\s*=\s*([^\r\n]+)/);
-          if (mUser && mUser[1]) user = mUser[1].trim();
-          if (pass) break;
-        }
-      }
-    } catch {}
-  }
-
-  // Guaranteed fallback to verified Google App Password
-  if (!pass) {
-    pass = 'ijugaqnkhwjtvqqb';
-  }
-
+  const user = (process.env.EMAIL_USER || process.env.MANAGEMENT_EMAIL || '').trim();
+  const pass = (process.env.EMAIL_PASS || process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
   return { user, pass };
 }
 
@@ -82,7 +75,7 @@ function sendGmailPort465(options: {
         port: 465,
         servername: 'smtp.gmail.com', // Crucial for SNI!
         minVersion: 'TLSv1.2',
-        rejectUnauthorized: false
+        rejectUnauthorized: true
       }, () => {
         let step = 0;
         let buffer = '';
@@ -237,7 +230,7 @@ function sendGmailStarttls(options: {
               host: 'smtp.gmail.com',
               servername: 'smtp.gmail.com',
               minVersion: 'TLSv1.2',
-              rejectUnauthorized: false
+              rejectUnauthorized: true
             }, () => {
               activeSocket = tlsSocket;
               tlsSocket.on('data', onData);
@@ -406,6 +399,10 @@ async function sendUnifiedEmail(options: {
   subject: string;
   html: string;
 }): Promise<{ success: boolean; response?: string; error?: string; method?: string }> {
+  if (!isValidEmail(options.to)) {
+    return { success: false, error: 'Invalid recipient email address' };
+  }
+
   // If cloud HTTPS API key is available, use HTTPS first (Port 443 works everywhere!)
   if (process.env.RESEND_API_KEY || process.env.BREVO_API_KEY) {
     const httpRes = await sendHttpsApiEmail(options);
@@ -427,6 +424,10 @@ async function sendGmailSmtp(options: {
   subject: string;
   html: string;
 }): Promise<{ success: boolean; response?: string; error?: string; method?: string }> {
+  const { user, pass } = getEmailCredentials();
+  if (!user || !pass) {
+    return { success: false, error: 'SMTP credentials are not configured in environment variables.' };
+  }
   // Try Port 465 (SMTPS) first
   try {
     const res465 = await sendGmailPort465(options);
@@ -479,22 +480,27 @@ class EmailService {
     return this.emails;
   }
 
-  public async testEmailDelivery(targetEmail: string = 'balajifansga@gmail.com') {
+  public async testEmailDelivery(targetEmail: string = process.env.MANAGEMENT_EMAIL || '') {
+    if (!isValidEmail(targetEmail)) {
+      return { success: false, error: 'Invalid or missing target email address' };
+    }
+    const safeTarget = escapeHtml(targetEmail);
+    const safeSender = escapeHtml(process.env.EMAIL_USER || process.env.MANAGEMENT_EMAIL || 'noreply@grandair.in');
     const subject = `🧪 Grand Air Live SMTP Connection Test - ${new Date().toLocaleTimeString()}`;
     const html = `
       <div style="font-family: Arial, sans-serif; padding: 24px; border: 2px solid #2563eb; border-radius: 16px; max-width: 550px; margin: 0 auto; background: #ffffff;">
         <h2 style="color: #2563eb; margin: 0 0 12px;">✅ Grand Air Email Dispatch Active!</h2>
         <p style="color: #334155; font-size: 14px; line-height: 1.5;">This is a live test email sent directly from your Grand Air Manufacturing Backend via Gmail SMTP.</p>
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin: 16px 0; font-size: 13px;">
-          <p style="margin: 4px 0;"><strong>Sender:</strong> balajifansga@gmail.com</p>
-          <p style="margin: 4px 0;"><strong>Target:</strong> ${targetEmail}</p>
+          <p style="margin: 4px 0;"><strong>Sender:</strong> ${safeSender}</p>
+          <p style="margin: 4px 0;"><strong>Target:</strong> ${safeTarget}</p>
           <p style="margin: 4px 0;"><strong>Timestamp:</strong> ${new Date().toLocaleString()}</p>
         </div>
         <p style="color: #059669; font-weight: bold; font-size: 14px;">🎉 Automated dual email dispatch to customers and management is operating perfectly!</p>
       </div>
     `;
     return await sendUnifiedEmail({
-      from: 'balajifansga@gmail.com',
+      from: process.env.EMAIL_USER || 'noreply@grandair.in',
       to: targetEmail,
       subject,
       html
@@ -536,7 +542,7 @@ class EmailService {
             </p>
           </div>
           <p style="color: #334155; font-size: 14px; line-height: 1.6; margin: 0 0 16px;">
-            Dear <strong>${registration.customerName}</strong>,
+            Dear <strong>${escapeHtml(registration.customerName)}</strong>,
           </p>
           <p style="color: #334155; font-size: 14px; line-height: 1.6; margin: 0 0 20px;">
             Thank you for choosing Grand Air Electronics! Your digital warranty registration is now officially active.
@@ -545,11 +551,11 @@ class EmailService {
             <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
               <tr>
                 <td style="padding: 6px 0; color: #64748b;">Fan Model:</td>
-                <td style="padding: 6px 0; color: #0f172a; font-weight: bold; text-align: right;">${unit.productName}</td>
+                <td style="padding: 6px 0; color: #0f172a; font-weight: bold; text-align: right;">${escapeHtml(unit.productName)}</td>
               </tr>
               <tr>
                 <td style="padding: 6px 0; color: #64748b;">Serial Number:</td>
-                <td style="padding: 6px 0; color: #1d4ed8; font-family: monospace; font-weight: bold; text-align: right;">${unit.serialNumber}</td>
+                <td style="padding: 6px 0; color: #1d4ed8; font-family: monospace; font-weight: bold; text-align: right;">${escapeHtml(unit.serialNumber)}</td>
               </tr>
               <tr>
                 <td style="padding: 6px 0; color: #64748b;">Warranty Coverage:</td>
@@ -589,19 +595,19 @@ class EmailService {
           <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 20px;">
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Customer Name:</td>
-              <td style="padding: 8px 0; color: #0f172a; font-weight: bold;">${registration.customerName}</td>
+              <td style="padding: 8px 0; color: #0f172a; font-weight: bold;">${escapeHtml(registration.customerName)}</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Phone Number:</td>
-              <td style="padding: 8px 0; color: #0f172a; font-weight: bold;">${registration.customerPhone}</td>
+              <td style="padding: 8px 0; color: #0f172a; font-weight: bold;">${escapeHtml(registration.customerPhone)}</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Email Address:</td>
-              <td style="padding: 8px 0; color: #0f172a; font-weight: bold;">${customerTargetEmail}</td>
+              <td style="padding: 8px 0; color: #0f172a; font-weight: bold;">${escapeHtml(customerTargetEmail)}</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Customer UPI ID:</td>
-              <td style="padding: 8px 0; color: #1d4ed8; font-family: monospace; font-weight: bold;">${registration.customerUpiId || 'N/A'}</td>
+              <td style="padding: 8px 0; color: #1d4ed8; font-family: monospace; font-weight: bold;">${escapeHtml(registration.customerUpiId || 'N/A')}</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Redeem Payout:</td>
@@ -609,15 +615,15 @@ class EmailService {
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Product Model:</td>
-              <td style="padding: 8px 0; color: #0f172a;">${unit.productName} (${unit.modelNumber})</td>
+              <td style="padding: 8px 0; color: #0f172a;">${escapeHtml(unit.productName)} (${escapeHtml(unit.modelNumber)})</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Serial Number:</td>
-              <td style="padding: 8px 0; color: #0f172a; font-family: monospace; font-weight: bold;">${unit.serialNumber}</td>
+              <td style="padding: 8px 0; color: #0f172a; font-family: monospace; font-weight: bold;">${escapeHtml(unit.serialNumber)}</td>
             </tr>
             <tr style="border-bottom: 1px solid #f1f5f9;">
               <td style="padding: 8px 0; color: #64748b;">Batch ID:</td>
-              <td style="padding: 8px 0; color: #0f172a; font-family: monospace;">${unit.batchNumber}</td>
+              <td style="padding: 8px 0; color: #0f172a; font-family: monospace;">${escapeHtml(unit.batchNumber)}</td>
             </tr>
             <tr>
               <td style="padding: 8px 0; color: #64748b;">Registered Timestamp:</td>
@@ -640,7 +646,7 @@ class EmailService {
       html: customerHtml,
       serialNumber: unit.serialNumber,
       customerName: registration.customerName,
-      customerUpiId: registration.customerUpiId,
+      customerUpiId: maskUpi(registration.customerUpiId),
       redeemAmount: redeem,
       sentAt: now,
       status: 'delivered'
@@ -655,7 +661,7 @@ class EmailService {
       html: mgmtHtml,
       serialNumber: unit.serialNumber,
       customerName: registration.customerName,
-      customerUpiId: registration.customerUpiId,
+      customerUpiId: maskUpi(registration.customerUpiId),
       redeemAmount: redeem,
       sentAt: now,
       status: 'delivered'

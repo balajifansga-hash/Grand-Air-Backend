@@ -5,11 +5,11 @@ import { ProductModel } from '../models/Product.js';
 import { BatchModel } from '../models/Batch.js';
 import { UnitModel } from '../models/Unit.js';
 import { ProductCategory } from '../types.js';
-import { requireAdmin } from '../middleware/auth.js';
+import { requireRole } from '../middleware/auth.js';
 
 export const analyticsRouter = Router();
 
-analyticsRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
+analyticsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (_req: Request, res: Response) => {
   try {
     if (isDatabaseConnected()) {
       const [productsCount, batchesCount, units] = await Promise.all([

@@ -4,12 +4,12 @@ import { isDatabaseConnected } from '../config/db.js';
 import { BatchModel } from '../models/Batch.js';
 import { UnitModel } from '../models/Unit.js';
 import { manufactureProductBatch } from '../services/manufacturing.js';
-import { requireAdmin } from '../middleware/auth.js';
+import { requireRole } from '../middleware/auth.js';
 
 export const batchesRouter = Router();
 
 // GET all batches
-batchesRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
+batchesRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (_req: Request, res: Response) => {
   try {
     if (isDatabaseConnected()) {
       const mongoBatches = await BatchModel.find().sort({ createdAt: -1 }).lean();
@@ -23,7 +23,7 @@ batchesRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
 });
 
 // GET single batch by ID
-batchesRouter.get('/:id', requireAdmin, async (req: Request, res: Response) => {
+batchesRouter.get('/:id', requireRole('admin', 'management', 'production', 'quality_control'), async (req: Request, res: Response) => {
   try {
     const batchId = String(req.params.id);
 
@@ -49,11 +49,12 @@ batchesRouter.get('/:id', requireAdmin, async (req: Request, res: Response) => {
 });
 
 // POST manufacture new batch of fans (e.g., 5 Ceiling Fans)
-batchesRouter.post('/manufacture', requireAdmin, async (req: Request, res: Response) => {
+batchesRouter.post('/manufacture', requireRole('admin', 'production'), async (req: Request, res: Response) => {
   try {
     const { productId, quantity, plantLocation, assemblyLine, inspectorName, notes } = req.body;
-    if (!productId || !quantity) {
-      return res.status(400).json({ success: false, message: 'productId and quantity are required' });
+    const qty = Number(quantity);
+    if (!productId || !Number.isInteger(qty) || qty < 1 || qty > 1000) {
+      return res.status(400).json({ success: false, message: 'Valid productId and integer quantity (1-1000) are required' });
     }
 
     const result = await manufactureProductBatch({

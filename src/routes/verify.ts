@@ -2,12 +2,17 @@ import { Router, Request, Response } from 'express';
 import { db } from '../data/db.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { UnitModel } from '../models/Unit.js';
+import { verifyAuthToken } from '../middleware/auth.js';
+import { publicApiRateLimiter } from '../middleware/rateLimit.js';
 
 export const verifyRouter = Router();
 
-// Public authenticity verification endpoint
-verifyRouter.get('/:serialNumber', async (req: Request, res: Response) => {
+// Public authenticity verification endpoint (masks PII for unauthenticated callers)
+verifyRouter.get('/:serialNumber', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
+    const authHeader = req.headers.authorization || '';
+    const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    const isStaffCaller = Boolean(tokenMatch && verifyAuthToken(tokenMatch[1].trim()));
     let rawInput = decodeURIComponent(String(req.params.serialNumber || '')).trim();
     
     // Extract clean Grand Air serial if embedded inside URL, JSON or filename
@@ -77,8 +82,32 @@ verifyRouter.get('/:serialNumber', async (req: Request, res: Response) => {
         verificationCount: unit.scannedCount,
         lastScannedAt: unit.lastScannedAt,
         electricianAmount: unit.electricianAmount !== undefined ? Number(unit.electricianAmount) : 50,
-        warrantyRegistration: unit.warrantyRegistration,
-        electricianClaim: unit.electricianClaim
+        isWarrantyRegistered: Boolean(
+          unit.warrantyRegistration &&
+          (unit.warrantyRegistration.customerName || unit.warrantyRegistration.customerPhone)
+        ),
+        isElectricianClaimed: Boolean(
+          unit.electricianClaim &&
+          (unit.electricianClaim.electricianName || unit.electricianClaim.electricianPhone)
+        ),
+        ...(isStaffCaller
+          ? {
+              warrantyRegistration: unit.warrantyRegistration,
+              electricianClaim: unit.electricianClaim
+            }
+          : {
+              warrantyRegistration: unit.warrantyRegistration
+                ? {
+                    registeredAt: unit.warrantyRegistration.registeredAt
+                  }
+                : undefined,
+              electricianClaim: unit.electricianClaim
+                ? {
+                    status: unit.electricianClaim.status,
+                    claimedAt: unit.electricianClaim.claimedAt
+                  }
+                : undefined
+            })
       }
     });
   } catch (err: any) {

@@ -7,12 +7,26 @@ import { BatchModel } from '../models/Batch.js';
 import { ProductModel } from '../models/Product.js';
 import { UnitStatus } from '../types.js';
 import { emailService } from '../services/email.js';
-import { requireAdmin } from '../middleware/auth.js';
+import { requireAdmin, requireRole } from '../middleware/auth.js';
+import { publicApiRateLimiter } from '../middleware/rateLimit.js';
 
 export const unitsRouter = Router();
 
+const ALLOWED_UNIT_STATUSES: UnitStatus[] = [
+  'manufactured',
+  'qc_passed',
+  'packaged',
+  'dispatched',
+  'sold',
+  'in_service'
+];
+
+function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // GET all units with optional query filters
-unitsRouter.get('/', requireAdmin, async (req: Request, res: Response) => {
+unitsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (req: Request, res: Response) => {
   try {
     const { batchId, productId, status, search } = req.query;
 
@@ -22,8 +36,8 @@ unitsRouter.get('/', requireAdmin, async (req: Request, res: Response) => {
         if (batchId && typeof batchId === 'string') filter.batchId = batchId;
         if (productId && typeof productId === 'string') filter.productId = productId;
         if (status && typeof status === 'string') filter.status = status;
-        if (search && typeof search === 'string') {
-          const regex = new RegExp(search, 'i');
+        if (search && typeof search === 'string' && search.trim().length <= 100) {
+          const regex = new RegExp(escapeRegex(search.trim()), 'i');
           filter.$or = [
             { serialNumber: regex },
             { productName: regex },
@@ -62,7 +76,7 @@ unitsRouter.get('/', requireAdmin, async (req: Request, res: Response) => {
 });
 
 // GET units registered under a specific customer phone or email (Strict isolation between customers)
-unitsRouter.get('/customer/:identifier', async (req: Request, res: Response) => {
+unitsRouter.get('/customer/:identifier', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
     const rawId = String(req.params.identifier).trim().toLowerCase();
     let matchingUnits: any[] = [];
@@ -235,7 +249,7 @@ unitsRouter.post('/sync', requireAdmin, async (req: Request, res: Response) => {
 });
 
 // GET single unit by serial number
-unitsRouter.get('/:serialNumber', requireAdmin, async (req: Request, res: Response) => {
+unitsRouter.get('/:serialNumber', requireRole('admin', 'management', 'production', 'quality_control'), async (req: Request, res: Response) => {
   try {
     const serialNumber = String(req.params.serialNumber).toUpperCase();
 
@@ -257,12 +271,12 @@ unitsRouter.get('/:serialNumber', requireAdmin, async (req: Request, res: Respon
 });
 
 // PATCH update unit lifecycle status
-unitsRouter.patch('/:serialNumber/status', requireAdmin, async (req: Request, res: Response) => {
+unitsRouter.patch('/:serialNumber/status', requireRole('admin', 'quality_control', 'production'), async (req: Request, res: Response) => {
   try {
     const serialNumber = String(req.params.serialNumber).toUpperCase();
     const { status, notes } = req.body;
-    if (!status) {
-      return res.status(400).json({ success: false, message: 'status is required' });
+    if (!status || !ALLOWED_UNIT_STATUSES.includes(status as UnitStatus)) {
+      return res.status(400).json({ success: false, message: 'Valid unit status is required' });
     }
 
     if (isDatabaseConnected()) {
@@ -288,7 +302,7 @@ unitsRouter.patch('/:serialNumber/status', requireAdmin, async (req: Request, re
 });
 
 // POST register customer warranty & send dual emails
-unitsRouter.post('/:serialNumber/register-warranty', async (req: Request, res: Response) => {
+unitsRouter.post('/:serialNumber/register-warranty', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
     let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
     const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
@@ -629,7 +643,7 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
 });
 
 // POST approve electrician cashback claim (Admin 1-click action)
-unitsRouter.post('/:serialNumber/approve-cashback', requireAdmin, async (req: Request, res: Response) => {
+unitsRouter.post('/:serialNumber/approve-cashback', requireRole('admin', 'management'), async (req: Request, res: Response) => {
   try {
     let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
     const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);

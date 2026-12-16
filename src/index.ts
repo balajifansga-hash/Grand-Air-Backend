@@ -8,7 +8,7 @@ import { unitsRouter } from './routes/units.js';
 import { verifyRouter } from './routes/verify.js';
 import { analyticsRouter } from './routes/analytics.js';
 import { authRouter } from './routes/auth.js';
-import { requireAdmin } from './middleware/auth.js';
+import { requireAdmin, requireRole } from './middleware/auth.js';
 import { ProductModel } from './models/Product.js';
 import { BatchModel } from './models/Batch.js';
 import { UnitModel } from './models/Unit.js';
@@ -16,16 +16,40 @@ import { emailService } from './services/email.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const isProduction = process.env.NODE_ENV === 'production';
+
+const defaultAllowedOrigins = [
+  'https://grand-air-frontend.vercel.app',
+  'https://grand-air-frontend-fegl.vercel.app',
+  'https://grand-air-electrician.vercel.app',
+  ...(isProduction ? [] : ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:5175', 'http://127.0.0.1:5173'])
+];
+
+const configuredOrigins = [
+  ...(process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : []),
+  ...(process.env.CORS_ALLOWED_ORIGINS ? process.env.CORS_ALLOWED_ORIGINS.split(',') : [])
+]
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const allowedOrigins = new Set([...defaultAllowedOrigins, ...configuredOrigins]);
 
 // Middleware
 app.use(cors({
-  origin: '*', // Allow local frontend and any network client
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const normalized = origin.replace(/\/$/, '');
+    if (allowedOrigins.has(normalized)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin not allowed by CORS'));
+  },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ limit: '2mb', extended: true }));
 
 // Request logger
 app.use((req, _res, next) => {
@@ -107,8 +131,8 @@ app.use('/api/units', unitsRouter);
 app.use('/api/verify', verifyRouter);
 app.use('/api/analytics', analyticsRouter);
 
-// Get sent email notification history for customer & management
-app.get('/api/emails', (_req, res) => {
+// Get sent email notification history (Admin & Management only)
+app.get('/api/emails', requireRole('admin', 'management'), (_req, res) => {
   res.json({
     success: true,
     count: emailService.getEmails().length,
@@ -138,17 +162,34 @@ app.get('/api/test-email', requireAdmin, async (req, res) => {
   }
 });
 
-// Start Server and Connect Database
-app.listen(PORT, async () => {
-  console.log(`=======================================================`);
-  console.log(`🌀 Grand Air Manufacturing API Server is running!`);
-  console.log(`📡 Local Address: http://localhost:${PORT}`);
-  console.log(`📦 Health Check:  http://localhost:${PORT}/api/health`);
-  console.log(`=======================================================`);
-
-  // Connect MongoDB Atlas
-  await connectMongoDB();
+// Safe global error handler (never exposes stack traces in production)
+app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const status = err?.status || (err?.message === 'Origin not allowed by CORS' ? 403 : 500);
+  res.status(status).json({
+    success: false,
+    message: isProduction && status >= 500 ? 'Internal server error' : (err?.message || 'Request failed')
+  });
 });
+
+// Start Server and Connect Database
+async function startServer() {
+  try {
+    await connectMongoDB();
+  } catch (err: any) {
+    console.error('❌ Server startup aborted due to MongoDB connection failure:', err.message);
+    process.exit(1);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`=======================================================`);
+    console.log(`🌀 Grand Air Manufacturing API Server is running!`);
+    console.log(`📡 Local Address: http://localhost:${PORT}`);
+    console.log(`📦 Health Check:  http://localhost:${PORT}/api/health`);
+    console.log(`=======================================================`);
+  });
+}
+
+startServer();
 
 export default app;
 

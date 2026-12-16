@@ -3,12 +3,41 @@ import mongoose from 'mongoose';
 import { db } from '../data/db.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { ProductModel } from '../models/Product.js';
-import { requireAdmin } from '../middleware/auth.js';
+import { requireAdmin, requireRole } from '../middleware/auth.js';
 
 export const productsRouter = Router();
 
+const ALLOWED_PRODUCT_UPDATE_FIELDS = [
+  'name',
+  'category',
+  'sku',
+  'modelNumber',
+  'description',
+  'electricianAmount',
+  'imageUrl',
+  'specs',
+  'status'
+] as const;
+
+function pickProductUpdates(body: Record<string, any>): Record<string, any> {
+  const safe: Record<string, any> = {};
+  for (const key of ALLOWED_PRODUCT_UPDATE_FIELDS) {
+    if (body[key] !== undefined) {
+      safe[key] = body[key];
+    }
+  }
+  if (safe.electricianAmount !== undefined) {
+    const amt = Number(safe.electricianAmount);
+    if (!Number.isFinite(amt) || amt < 0 || amt > 10000) {
+      throw new Error('Invalid electricianAmount');
+    }
+    safe.electricianAmount = amt;
+  }
+  return safe;
+}
+
 // GET all products
-productsRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
+productsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (_req: Request, res: Response) => {
   try {
     if (isDatabaseConnected()) {
       const mongoProducts = await ProductModel.find().lean();
@@ -26,7 +55,7 @@ productsRouter.get('/', requireAdmin, async (_req: Request, res: Response) => {
 });
 
 // GET single product
-productsRouter.get('/:id', requireAdmin, async (req: Request, res: Response) => {
+productsRouter.get('/:id', requireRole('admin', 'management', 'production', 'quality_control'), async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id);
     if (isDatabaseConnected()) {
@@ -46,7 +75,7 @@ productsRouter.get('/:id', requireAdmin, async (req: Request, res: Response) => 
 });
 
 // POST new product
-productsRouter.post('/', requireAdmin, async (req: Request, res: Response) => {
+productsRouter.post('/', requireRole('admin', 'production'), async (req: Request, res: Response) => {
   try {
     const { name, category, sku, modelNumber, description, price, electricianAmount, imageUrl, specs, status } = req.body;
     if (!name || !category) {
@@ -89,25 +118,29 @@ productsRouter.post('/', requireAdmin, async (req: Request, res: Response) => {
   }
 });
 
-// PUT update product
-productsRouter.put('/:id', requireAdmin, async (req: Request, res: Response) => {
+// PUT update product (explicitly allowlisted fields to prevent mass assignment)
+productsRouter.put('/:id', requireRole('admin', 'production'), async (req: Request, res: Response) => {
   try {
-    const id = String(req.params.id);
+    const id = String(req.params.id).trim();
+    const safeUpdates = pickProductUpdates(req.body || {});
+    if (Object.keys(safeUpdates).length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid updatable fields provided' });
+    }
     let updated: any = null;
 
     if (isDatabaseConnected()) {
       const filter = mongoose.isValidObjectId(id) ? { $or: [{ id }, { _id: id }] } : { id };
       const mongoUpdated = await ProductModel.findOneAndUpdate(
         filter,
-        { $set: req.body },
-        { new: true }
+        { $set: safeUpdates },
+        { new: true, runValidators: true }
       ).lean();
       if (mongoUpdated) {
         updated = mongoUpdated;
       }
     }
 
-    const localUpdated = db.updateProduct(id, req.body);
+    const localUpdated = db.updateProduct(id, safeUpdates);
     if (!updated) {
       updated = localUpdated;
     }
