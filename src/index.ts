@@ -34,7 +34,16 @@ const defaultAllowedOrigins = [
   'https://grand-air-frontend.vercel.app',
   'https://grand-air-frontend-fegl.vercel.app',
   'https://grand-air-electrician.vercel.app',
-  ...(isProduction ? [] : ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:5175', 'http://127.0.0.1:5173'])
+  ...(isProduction
+    ? []
+    : [
+        'http://localhost:5173',
+        'http://localhost:5174',
+        'http://localhost:5175',
+        'http://127.0.0.1:5173',
+        'http://127.0.0.1:5174',
+        'http://127.0.0.1:5175'
+      ])
 ];
 
 const configuredOrigins = [
