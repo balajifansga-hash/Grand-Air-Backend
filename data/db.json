@@ -22,10 +22,10 @@
         "warrantyMonths": 24
       },
       "status": "active",
-      "totalManufactured": 0,
-      "inStock": 0,
+      "totalManufactured": 2,
+      "inStock": 2,
       "createdAt": "2026-11-09T10:00:00.000Z",
-      "updatedAt": "2026-11-09T19:07:38.101Z"
+      "updatedAt": "2026-12-17T08:07:48.152Z"
     },
     {
       "id": "prod-active-air-900",
@@ -82,11 +82,136 @@
       "updatedAt": "2026-11-09T10:00:00.000Z"
     }
   ],
-  "batches": [],
-  "units": [],
+  "batches": [
+    {
+      "id": "batch-1797494868057-88fd04",
+      "batchNumber": "GA-B20261217-001",
+      "productId": "prod-active-air-1200",
+      "productName": "Grand Air Active Air Ceiling Fan (1200mm / 48\")",
+      "category": "ceiling_fan",
+      "quantity": 2,
+      "plantLocation": "Grand Air Main Plant #1 (Coimbatore)",
+      "assemblyLine": "Line 1 - Active Air Ceiling Fan Assembly",
+      "inspectorName": "K. Rajesh (Lead QC Auditor)",
+      "status": "completed",
+      "serialRangeStart": "GA-CF-202612-B01-0001",
+      "serialRangeEnd": "GA-CF-202612-B01-0002",
+      "createdAt": "2026-12-17T08:07:48.057Z",
+      "unitIds": [
+        "unit-GA-CF-202612-B01-0001-dadef8",
+        "unit-GA-CF-202612-B01-0002-56d9e3"
+      ]
+    }
+  ],
+  "units": [
+    {
+      "id": "unit-GA-CF-202612-B01-0001-dadef8",
+      "serialNumber": "GA-CF-202612-B01-0001",
+      "batchId": "batch-1797494868057-88fd04",
+      "batchNumber": "GA-B20261217-001",
+      "productId": "prod-active-air-1200",
+      "productName": "Grand Air Active Air Ceiling Fan (1200mm / 48\")",
+      "modelNumber": "Active Air 1200mm",
+      "category": "ceiling_fan",
+      "manufacturingDate": "2026-12-17T08:07:48.057Z",
+      "plantLocation": "Grand Air Main Plant #1 (Coimbatore)",
+      "inspectorName": "K. Rajesh (Lead QC Auditor)",
+      "qcPassed": true,
+      "qcStamp": "QC-PASSED-ISO9001",
+      "status": "sold",
+      "verificationCode": "YGEW-QJWQ",
+      "qrPayload": "GA-CF-202612-B01-0001",
+      "qrDataUrl": "data:image/png;base64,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",
+      "specsSnapshot": {
+        "sweepMm": 1200,
+        "rpm": 370,
+        "powerWatts": 55,
+        "color": "Glossy Rich Brown / Black",
+        "warrantyMonths": 24
+      },
+      "warrantyExpiryDate": "2028-12-17T08:07:48.200Z",
+      "electricianAmount": 50,
+      "notes": "Batch GA-B20261217-001 production run",
+      "statusHistory": [
+        {
+          "status": "manufactured",
+          "changedBy": "prod",
+          "role": "production",
+          "reason": "Manufactured in batch GA-B20261217-001",
+          "timestamp": "2026-12-17T08:07:48.057Z"
+        }
+      ],
+      "scannedCount": 1,
+      "warrantyRegistration": {
+        "customerName": "Arun Kumar",
+        "customerPhone": "9876543210",
+        "customerEmail": "",
+        "customerAddress": "42 Anna Nagar, Coimbatore",
+        "customerCity": "",
+        "dealerName": "Authorized Grand Air Dealer",
+        "invoiceNumber": "INV-868200",
+        "registeredAt": "2026-12-17T08:07:48.200Z"
+      },
+      "lastScannedAt": "2026-12-17T08:07:48.284Z",
+      "electricianClaim": {
+        "electricianName": "Ravi",
+        "electricianPhone": "9123456789",
+        "electricianUpiId": "ravi@okaxis",
+        "amount": 50,
+        "redeemAmount": 50,
+        "status": "paid",
+        "redeemStatus": "paid",
+        "claimedAt": "2026-12-17T08:07:48.299Z",
+        "approvedBy": "admin",
+        "approvedAt": "2026-12-17T08:07:48.308Z",
+        "utrNumber": "UTR42991008821",
+        "paidBy": "admin",
+        "paidAt": "2026-12-17T08:07:48.321Z"
+      }
+    },
+    {
+      "id": "unit-GA-CF-202612-B01-0002-56d9e3",
+      "serialNumber": "GA-CF-202612-B01-0002",
+      "batchId": "batch-1797494868057-88fd04",
+      "batchNumber": "GA-B20261217-001",
+      "productId": "prod-active-air-1200",
+      "productName": "Grand Air Active Air Ceiling Fan (1200mm / 48\")",
+      "modelNumber": "Active Air 1200mm",
+      "category": "ceiling_fan",
+      "manufacturingDate": "2026-12-17T08:07:48.057Z",
+      "plantLocation": "Grand Air Main Plant #1 (Coimbatore)",
+      "inspectorName": "K. Rajesh (Lead QC Auditor)",
+      "qcPassed": false,
+      "qcStamp": "AWAITING-QC",
+      "status": "manufactured",
+      "verificationCode": "W7M7-NR5W",
+      "qrPayload": "GA-CF-202612-B01-0002",
+      "qrDataUrl": "data:image/png;base64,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",
+      "specsSnapshot": {
+        "sweepMm": 1200,
+        "rpm": 370,
+        "powerWatts": 55,
+        "color": "Glossy Rich Brown / Black",
+        "warrantyMonths": 24
+      },
+      "warrantyExpiryDate": "2028-12-17T08:07:48.057Z",
+      "electricianAmount": 50,
+      "notes": "Batch GA-B20261217-001 production run",
+      "statusHistory": [
+        {
+          "status": "manufactured",
+          "changedBy": "prod",
+          "role": "production",
+          "reason": "Manufactured in batch GA-B20261217-001",
+          "timestamp": "2026-12-17T08:07:48.057Z"
+        }
+      ],
+      "scannedCount": 0
+    }
+  ],
   "meta": {
     "initializedAt": "2026-11-09T10:00:00.000Z",
-    "lastSavedAt": "2026-12-02T09:09:22.340Z",
+    "lastSavedAt": "2026-12-17T08:07:48.321Z",
     "version": "3.0.0"
   }
 }

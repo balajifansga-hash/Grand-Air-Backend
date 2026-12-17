@@ -46,6 +46,11 @@ function getSafeClusterLabel(uri: string): string {
 }
 
 export const connectMongoDB = async (): Promise<boolean> => {
+  if (process.env.SKIP_MONGO === 'true' && !isProductionEnv()) {
+    console.warn('ℹ️ [TEST] SKIP_MONGO=true — using isolated local dev store.');
+    return false;
+  }
+
   const uri = validateMongoUri(process.env.MONGODB_URI);
 
   if (!uri) {

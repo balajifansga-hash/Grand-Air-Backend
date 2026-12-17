@@ -3,56 +3,90 @@ import QRCode from 'qrcode';
 import { db } from '../data/db.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { UnitModel } from '../models/Unit.js';
-import { BatchModel } from '../models/Batch.js';
 import { ProductModel } from '../models/Product.js';
 import { UnitStatus } from '../types.js';
 import { emailService } from '../services/email.js';
-import { requireAdmin, requireRole } from '../middleware/auth.js';
+import { AuthenticatedRequest, requireAdmin, requireRole, verifyAuthToken } from '../middleware/auth.js';
 import { publicApiRateLimiter } from '../middleware/rateLimit.js';
+import {
+  ClaimCashbackSchema,
+  MarkCashbackPaidSchema,
+  RegisterWarrantySchema,
+  RejectCashbackSchema,
+  UpdateUnitStatusSchema,
+  extractSerialNumber
+} from '../validation/schemas.js';
 
 export const unitsRouter = Router();
 
-const ALLOWED_UNIT_STATUSES: UnitStatus[] = [
-  'manufactured',
-  'qc_passed',
-  'packaged',
-  'dispatched',
-  'sold',
-  'in_service'
-];
+const ALLOWED_TRANSITIONS: Record<UnitStatus, UnitStatus[]> = {
+  manufactured: ['awaiting_qc', 'qc_passed', 'qc_failed'],
+  awaiting_qc: ['qc_passed', 'qc_failed'],
+  qc_passed: ['packaged', 'dispatched', 'sold'],
+  qc_failed: ['awaiting_qc'],
+  packaged: ['dispatched', 'sold'],
+  dispatched: ['sold', 'in_service'],
+  sold: ['in_service'],
+  in_service: ['sold']
+};
 
 function escapeRegex(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// GET all units with optional query filters
-unitsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (req: Request, res: Response) => {
+function maskUpi(upi?: string): string {
+  if (!upi) return '';
+  const clean = upi.trim();
+  if (clean.length <= 4) return '****';
+  return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+}
+
+function redactUnitForRole(unit: any, role?: string): any {
+  if (role === 'admin' || role === 'management') {
+    return unit;
+  }
+  const { warrantyRegistration, electricianClaim, ...rest } = unit;
+  return {
+    ...rest,
+    isWarrantyRegistered: Boolean(warrantyRegistration?.registeredAt),
+    isElectricianClaimed: Boolean(electricianClaim?.claimedAt)
+  };
+}
+
+// GET all units with optional query filters & pagination
+unitsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { batchId, productId, status, search } = req.query;
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+    const role = req.authUser?.role;
 
     if (isDatabaseConnected()) {
-      try {
-        const filter: any = {};
-        if (batchId && typeof batchId === 'string') filter.batchId = batchId;
-        if (productId && typeof productId === 'string') filter.productId = productId;
-        if (status && typeof status === 'string') filter.status = status;
-        if (search && typeof search === 'string' && search.trim().length <= 100) {
-          const regex = new RegExp(escapeRegex(search.trim()), 'i');
-          filter.$or = [
-            { serialNumber: regex },
-            { productName: regex },
-            { batchNumber: regex },
-            { verificationCode: regex }
-          ];
-        }
-
-        const mongoUnits = await UnitModel.find(filter).sort({ createdAt: -1 }).lean();
-        if (mongoUnits && mongoUnits.length > 0) {
-          return res.json({ success: true, count: mongoUnits.length, data: mongoUnits });
-        }
-      } catch (mongoErr: any) {
-        console.warn('MongoDB units query warning, falling back to local file:', mongoErr.message);
+      const filter: any = {};
+      if (batchId && typeof batchId === 'string') filter.batchId = batchId;
+      if (productId && typeof productId === 'string') filter.productId = productId;
+      if (status && typeof status === 'string') filter.status = status;
+      if (search && typeof search === 'string' && search.trim().length <= 100) {
+        const regex = new RegExp(escapeRegex(search.trim()), 'i');
+        filter.$or = [
+          { serialNumber: regex },
+          { productName: regex },
+          { batchNumber: regex },
+          { verificationCode: regex }
+        ];
       }
+
+      const [total, mongoUnits] = await Promise.all([
+        UnitModel.countDocuments(filter),
+        UnitModel.find(filter)
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean()
+      ]);
+
+      const safeUnits = mongoUnits.map(u => redactUnitForRole(u, role));
+      return res.json({ success: true, count: safeUnits.length, total, page, limit, data: safeUnits });
     }
 
     let units = db.getUnits();
@@ -61,7 +95,7 @@ unitsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_c
     if (status && typeof status === 'string') units = units.filter(u => u.status === status);
     if (search && typeof search === 'string') {
       const q = search.toLowerCase();
-      units = units.filter(u => 
+      units = units.filter(u =>
         u.serialNumber.toLowerCase().includes(q) ||
         u.productName.toLowerCase().includes(q) ||
         u.batchNumber.toLowerCase().includes(q) ||
@@ -69,38 +103,46 @@ unitsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_c
       );
     }
 
-    res.json({ success: true, count: units.length, data: units });
+    const total = units.length;
+    const paged = units.slice((page - 1) * limit, page * limit).map(u => redactUnitForRole(u, role));
+    res.json({ success: true, count: paged.length, total, page, limit, data: paged });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// GET units registered under a specific customer phone or email (Strict isolation between customers)
+// GET units registered under a specific customer phone or email
 unitsRouter.get('/customer/:identifier', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
-    const rawId = String(req.params.identifier).trim().toLowerCase();
-    let matchingUnits: any[] = [];
+    const rawId = decodeURIComponent(String(req.params.identifier || '')).trim().toLowerCase();
+    if (!rawId || rawId.length < 5 || rawId.length > 254) {
+      return res.status(400).json({ success: false, code: 'VALIDATION_ERROR', message: 'Valid customer identifier is required' });
+    }
 
-    if (isDatabaseConnected()) {
-      try {
-        matchingUnits = await UnitModel.find({
-          $or: [
-            { 'warrantyRegistration.customerPhone': rawId },
-            { 'warrantyRegistration.customerEmail': rawId },
-            { customerPhone: rawId },
-            { customerEmail: rawId }
-          ]
-        }).sort({ createdAt: -1 }).lean();
-      } catch (err: any) {
-        console.warn('MongoDB customer units query warning:', err.message);
+    // Optional strict OTP ownership enforcement when ENABLE_STRICT_PORTAL_OTP=true
+    const authHeader = req.headers.authorization || '';
+    const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    const tokenPayload = tokenMatch ? verifyAuthToken(tokenMatch[1].trim(), { allowPortalRoles: true }) : null;
+
+    if (process.env.ENABLE_STRICT_PORTAL_OTP === 'true') {
+      if (!tokenPayload || (tokenPayload.role === 'customer' && tokenPayload.sub !== rawId)) {
+        return res.status(401).json({ success: false, code: 'OTP_REQUIRED', message: 'Verified OTP session required.' });
       }
     }
 
-    if (!matchingUnits || matchingUnits.length === 0) {
+    let matchingUnits: any[] = [];
+    if (isDatabaseConnected()) {
+      matchingUnits = await UnitModel.find({
+        $or: [
+          { 'warrantyRegistration.customerPhone': rawId },
+          { 'warrantyRegistration.customerEmail': rawId }
+        ]
+      }).sort({ createdAt: -1 }).lean();
+    } else {
       const allUnits = db.getUnits();
       matchingUnits = allUnits.filter(u => {
-        const phone = (u.warrantyRegistration?.customerPhone || (u as any).customerPhone || '').toLowerCase();
-        const email = (u.warrantyRegistration?.customerEmail || (u as any).customerEmail || '').toLowerCase();
+        const phone = (u.warrantyRegistration?.customerPhone || '').toLowerCase();
+        const email = (u.warrantyRegistration?.customerEmail || '').toLowerCase();
         return phone === rawId || email === rawId;
       });
     }
@@ -134,216 +176,276 @@ unitsRouter.get('/customer/:identifier', publicApiRateLimiter, async (req: Reque
         verificationCount: unit.scannedCount || 1,
         lastScannedAt: unit.lastScannedAt,
         warrantyRegistration: unit.warrantyRegistration
+          ? {
+              customerName: unit.warrantyRegistration.customerName,
+              registeredAt: unit.warrantyRegistration.registeredAt
+            }
+          : undefined
       };
     });
 
-    res.json({
-      success: true,
-      count: certificates.length,
-      data: certificates
-    });
+    res.json({ success: true, count: certificates.length, data: certificates });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// GET all cashback claims registered under a specific electrician mobile number
-unitsRouter.get('/electrician/:phone', async (req: Request, res: Response) => {
+// GET electrician cashback claims for a specific electrician phone number
+unitsRouter.get('/electrician/:phone', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
-    const cleanPhone = String(req.params.phone || '').trim();
-    if (!cleanPhone) {
-      return res.json({ success: true, count: 0, data: [] });
+    const rawPhone = decodeURIComponent(String(req.params.phone || '')).trim();
+    if (!rawPhone || rawPhone.length < 10 || rawPhone.length > 15) {
+      return res.status(400).json({ success: false, code: 'VALIDATION_ERROR', message: 'Valid phone number is required' });
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    const tokenPayload = tokenMatch ? verifyAuthToken(tokenMatch[1].trim(), { allowPortalRoles: true }) : null;
+
+    if (process.env.ENABLE_STRICT_PORTAL_OTP === 'true') {
+      if (!tokenPayload || (tokenPayload.role === 'electrician' && tokenPayload.sub !== rawPhone.toLowerCase())) {
+        return res.status(401).json({ success: false, code: 'OTP_REQUIRED', message: 'Verified OTP session required.' });
+      }
     }
 
     let matchingUnits: any[] = [];
-
     if (isDatabaseConnected()) {
-      try {
-        matchingUnits = await UnitModel.find({
-          'electricianClaim.electricianPhone': cleanPhone
-        })
-          .sort({ 'electricianClaim.claimedAt': -1, createdAt: -1 })
-          .lean();
-      } catch (err: any) {
-        console.warn('MongoDB electrician claims query warning:', err.message);
-      }
-    }
-
-    if (!matchingUnits || matchingUnits.length === 0) {
-      const allUnits = db.getUnits();
-      matchingUnits = allUnits.filter(
-        u => String(u.electricianClaim?.electricianPhone || '').trim() === cleanPhone
+      matchingUnits = await UnitModel.find({
+        'electricianClaim.electricianPhone': rawPhone
+      }).sort({ createdAt: -1 }).lean();
+    } else {
+      matchingUnits = db.getUnits().filter(
+        u => (u.electricianClaim?.electricianPhone || '').trim() === rawPhone
       );
     }
 
-    const claims = matchingUnits
-      .filter(u => !!u.electricianClaim)
-      .map(u => ({
-        id: `claim-${u.serialNumber}`,
-        serialNumber: u.serialNumber,
-        productName: u.productName,
-        modelNumber: u.modelNumber,
-        batchNumber: u.batchNumber,
-        amount: Number(u.electricianClaim.amount ?? u.electricianClaim.redeemAmount ?? u.electricianAmount ?? 50),
-        claimedAt: u.electricianClaim.claimedAt || u.createdAt || new Date().toISOString(),
-        status: u.electricianClaim.status === 'approved' ? 'credited' : 'processing',
-        utrNumber: u.electricianClaim.utrNumber || 'PENDING-APPROVAL',
-        upiId: u.electricianClaim.electricianUpiId || cleanPhone
-      }));
-
-    res.json({
-      success: true,
-      count: claims.length,
-      data: claims
+    const claims = matchingUnits.map(unit => {
+      const claim = unit.electricianClaim || {};
+      return {
+        id: unit.id || `claim-${unit.serialNumber}`,
+        serialNumber: unit.serialNumber,
+        productName: unit.productName,
+        modelNumber: unit.modelNumber,
+        batchNumber: unit.batchNumber,
+        amount: Number(claim.amount ?? unit.electricianAmount ?? 50),
+        claimedAt: claim.claimedAt || unit.lastScannedAt || unit.manufacturingDate,
+        status: claim.status || 'pending',
+        utrNumber: claim.utrNumber || '',
+        upiId: maskUpi(claim.electricianUpiId),
+        approvedAt: claim.approvedAt,
+        paidAt: claim.paidAt
+      };
     });
+
+    res.json({ success: true, count: claims.length, data: claims });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// POST sync units and batches from frontend/local storage
+// POST sync/import state (Admin-only, non-destructive upsert by serialNumber)
 unitsRouter.post('/sync', requireAdmin, async (req: Request, res: Response) => {
   try {
     const { units, batches, products } = req.body;
-    if (Array.isArray(units) && units.length > 0) {
-      for (const u of units) {
-        if (!db.getUnitBySerial(u.serialNumber)) {
-          db.addUnits([u]);
-        }
-        if (isDatabaseConnected()) {
-          try {
-            await UnitModel.updateOne(
-              { serialNumber: u.serialNumber },
-              { $setOnInsert: u },
-              { upsert: true }
-            );
-          } catch (e) {}
+    if (!isDatabaseConnected()) {
+      return res.json({ success: true, message: 'Development local mode sync acknowledged' });
+    }
+
+    const { BatchModel } = await import('../models/Batch.js');
+    let syncedUnits = 0;
+
+    if (Array.isArray(products)) {
+      for (const p of products) {
+        if (p?.id) {
+          await ProductModel.updateOne({ id: p.id }, { $setOnInsert: p }, { upsert: true });
         }
       }
     }
-    if (Array.isArray(batches) && batches.length > 0) {
+
+    if (Array.isArray(batches)) {
       for (const b of batches) {
-        if (!db.getBatchById(b.id)) {
-          db.addBatch(b);
-        }
-        if (isDatabaseConnected()) {
-          try {
-            await BatchModel.updateOne(
-              { id: b.id },
-              { $setOnInsert: b },
-              { upsert: true }
-            );
-          } catch (e) {}
+        if (b?.id) {
+          await BatchModel.updateOne({ id: b.id }, { $setOnInsert: b }, { upsert: true });
         }
       }
     }
-    res.json({ 
-      success: true, 
-      message: 'Factory state synchronized successfully', 
-      totalUnits: db.getUnits().length,
-      totalBatches: db.getBatches().length 
-    });
+
+    if (Array.isArray(units)) {
+      for (const u of units) {
+        if (u?.serialNumber) {
+          await UnitModel.updateOne({ serialNumber: u.serialNumber }, { $setOnInsert: u }, { upsert: true });
+          syncedUnits++;
+        }
+      }
+    }
+
+    res.json({ success: true, message: `Synced ${syncedUnits} units safely without overwriting existing records.` });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// GET single unit by serial number
-unitsRouter.get('/:serialNumber', requireRole('admin', 'management', 'production', 'quality_control'), async (req: Request, res: Response) => {
+// GET single unit by serial number (Staff only)
+unitsRouter.get('/:serialNumber', requireRole('admin', 'management', 'production', 'quality_control'), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const serialNumber = String(req.params.serialNumber).toUpperCase();
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const role = req.authUser?.role;
 
-    if (isDatabaseConnected()) {
-      const mongoUnit = await UnitModel.findOne({ serialNumber }).lean();
-      if (mongoUnit) {
-        return res.json({ success: true, data: mongoUnit });
-      }
-    }
+    const unit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
 
-    const unit = db.getUnitBySerial(serialNumber);
     if (!unit) {
-      return res.status(404).json({ success: false, message: 'Unit not found with specified serial number' });
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Unit not found with specified serial number' });
     }
-    res.json({ success: true, data: unit });
+    res.json({ success: true, data: redactUnitForRole(unit, role) });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// PATCH update unit lifecycle status
-unitsRouter.patch('/:serialNumber/status', requireRole('admin', 'quality_control', 'production'), async (req: Request, res: Response) => {
+// PATCH update unit lifecycle status (with state-transition & role checks)
+unitsRouter.patch('/:serialNumber/status', requireRole('admin', 'quality_control', 'production'), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const serialNumber = String(req.params.serialNumber).toUpperCase();
-    const { status, notes } = req.body;
-    if (!status || !ALLOWED_UNIT_STATUSES.includes(status as UnitStatus)) {
-      return res.status(400).json({ success: false, message: 'Valid unit status is required' });
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const parsed = UpdateUnitStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Valid unit status is required'
+      });
     }
 
+    const { status, notes, reason } = parsed.data;
+    const role = req.authUser?.role || 'production';
+    const actor = req.authUser?.sub || role;
+
+    // Only QC or Admin can approve/reject QC
+    if ((status === 'qc_passed' || status === 'qc_failed') && role !== 'admin' && role !== 'quality_control') {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'Only Quality Control or Admin can record QC pass/fail.'
+      });
+    }
+
+    const existing = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
+
+    if (!existing) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Unit not found' });
+    }
+
+    const currentStatus = existing.status as UnitStatus;
+    const allowedNext = ALLOWED_TRANSITIONS[currentStatus] || [];
+    if (status !== currentStatus && !allowedNext.includes(status)) {
+      return res.status(409).json({
+        success: false,
+        code: 'INVALID_TRANSITION',
+        message: `Cannot transition unit from "${currentStatus}" to "${status}".`
+      });
+    }
+
+    const historyEntry = {
+      status,
+      changedBy: actor,
+      role,
+      reason: reason || notes || `Status updated to ${status}`,
+      timestamp: new Date().toISOString()
+    };
+
+    const qcUpdate: Record<string, any> = {};
+    if (status === 'qc_passed') {
+      qcUpdate.qcPassed = true;
+      qcUpdate.qcStamp = 'QC-PASSED-ISO9001';
+    } else if (status === 'qc_failed') {
+      qcUpdate.qcPassed = false;
+      qcUpdate.qcStamp = 'QC-FAILED';
+    }
+
+    let updated: any = null;
     if (isDatabaseConnected()) {
-      await UnitModel.updateOne(
+      updated = await UnitModel.findOneAndUpdate(
         { serialNumber },
-        { $set: { status, ...(notes ? { notes } : {}) } }
-      );
-    }
-
-    const updated = db.updateUnit(serialNumber, {
-      status: status as UnitStatus,
-      ...(notes ? { notes } : {})
-    });
-
-    if (!updated) {
-      return res.status(404).json({ success: false, message: 'Unit not found' });
+        {
+          $set: { status, ...(notes ? { notes } : {}), ...qcUpdate },
+          $push: { statusHistory: historyEntry }
+        },
+        { new: true }
+      ).lean();
+    } else {
+      updated = db.updateUnit(serialNumber, {
+        status: status as UnitStatus,
+        ...(notes ? { notes } : {}),
+        ...qcUpdate
+      });
     }
 
     res.json({ success: true, message: 'Unit status updated successfully', data: updated });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// POST register customer warranty & send dual emails
+// POST register customer warranty (atomic, strictly requires existing manufactured unit)
 unitsRouter.post('/:serialNumber/register-warranty', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
-    let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
-    const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
-    const serialNumber = match ? match[0].toUpperCase() : rawSerial.toUpperCase();
-
-    const { 
-      customerName, 
-      customerPhone, 
-      customerEmail, 
-      customerUpiId, 
-      redeemAmount,
-      customerCity, 
-      dealerName, 
-      invoiceNumber 
-    } = req.body;
-
-    if (!customerName || !customerPhone) {
-      return res.status(400).json({ success: false, message: 'customerName and customerPhone are required' });
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const parsed = RegisterWarrantySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Valid customer details are required'
+      });
     }
 
-    // Enforce strict 1-time warranty registration lock per fan serial number
-    let existingUnit: any = null;
-    if (isDatabaseConnected()) {
-      existingUnit = await UnitModel.findOne({ serialNumber }).lean();
-    }
+    const {
+      customerName,
+      customerPhone,
+      customerEmail,
+      customerAddress,
+      customerCity,
+      dealerName,
+      invoiceNumber
+    } = parsed.data;
+
+    const existingUnit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
+
     if (!existingUnit) {
-      existingUnit = db.getUnitBySerial(serialNumber);
+      return res.status(404).json({
+        success: false,
+        code: 'SERIAL_NOT_FOUND',
+        message: `Serial number "${serialNumber}" was not found in Grand Air official manufacturing records.`
+      });
     }
+
+    if (existingUnit.status === 'qc_failed') {
+      return res.status(409).json({
+        success: false,
+        code: 'UNIT_INELIGIBLE',
+        message: 'This unit failed quality inspection and cannot be registered.'
+      });
+    }
+
     if (
-      existingUnit?.warrantyRegistration &&
-      (existingUnit.warrantyRegistration.customerName || existingUnit.warrantyRegistration.customerPhone)
+      existingUnit.warrantyRegistration &&
+      (existingUnit.warrantyRegistration.registeredAt || existingUnit.warrantyRegistration.customerPhone)
     ) {
       return res.status(409).json({
         success: false,
         alreadyRegistered: true,
+        code: 'ALREADY_REGISTERED',
         message: `This serial number (${serialNumber}) is already registered for warranty! Each fan can only be registered once.`
       });
     }
 
     const now = new Date();
-    const warrantyMonths = Number(existingUnit?.specsSnapshot?.warrantyMonths) || 24;
+    const warrantyMonths = Number(existingUnit.specsSnapshot?.warrantyMonths) || 24;
     const expiryFromActivation = new Date(now);
     expiryFromActivation.setMonth(expiryFromActivation.getMonth() + warrantyMonths);
 
@@ -351,6 +453,7 @@ unitsRouter.post('/:serialNumber/register-warranty', publicApiRateLimiter, async
       customerName,
       customerPhone,
       customerEmail: customerEmail || '',
+      customerAddress: customerAddress || '',
       customerCity: customerCity || '',
       dealerName: dealerName || 'Authorized Grand Air Dealer',
       invoiceNumber: invoiceNumber || `INV-${Date.now().toString().slice(-6)}`,
@@ -358,26 +461,40 @@ unitsRouter.post('/:serialNumber/register-warranty', publicApiRateLimiter, async
     };
 
     let targetUnit: any = null;
-
     if (isDatabaseConnected()) {
-      try {
-        targetUnit = await UnitModel.findOneAndUpdate(
-          { serialNumber },
-          { 
-            $set: { 
-              status: 'sold',
-              warrantyExpiryDate: expiryFromActivation.toISOString(),
-              warrantyRegistration: registration
-            } 
+      targetUnit = await UnitModel.findOneAndUpdate(
+        {
+          serialNumber,
+          'warrantyRegistration.registeredAt': { $exists: false }
+        },
+        {
+          $set: {
+            status: 'sold',
+            warrantyExpiryDate: expiryFromActivation.toISOString(),
+            warrantyRegistration: registration
           },
-          { new: true }
-        ).lean();
-      } catch (mongoErr: any) {
-        console.warn('MongoDB warranty update warning, falling back locally:', mongoErr.message);
-      }
-    }
+          $push: {
+            statusHistory: {
+              status: 'sold',
+              changedBy: customerPhone,
+              role: 'customer',
+              reason: 'Customer warranty activated',
+              timestamp: now.toISOString()
+            }
+          }
+        },
+        { new: true }
+      ).lean();
 
-    if (!targetUnit) {
+      if (!targetUnit) {
+        return res.status(409).json({
+          success: false,
+          alreadyRegistered: true,
+          code: 'ALREADY_REGISTERED',
+          message: `This serial number (${serialNumber}) is already registered for warranty!`
+        });
+      }
+    } else {
       targetUnit = db.updateUnit(serialNumber, {
         status: 'sold',
         warrantyExpiryDate: expiryFromActivation.toISOString(),
@@ -385,62 +502,7 @@ unitsRouter.post('/:serialNumber/register-warranty', publicApiRateLimiter, async
       });
     }
 
-    // Auto-create unit if not in database yet (e.g. freshly manufactured or from scanned QR)
-    if (!targetUnit) {
-      const defaultProduct = db.getProducts()[0];
-      const now = new Date();
-      const expiry = new Date(now);
-      expiry.setFullYear(expiry.getFullYear() + 2);
-
-      const newUnit: any = {
-        id: `unit-${serialNumber}`,
-        serialNumber,
-        batchId: `batch-auto-${serialNumber.slice(-8)}`,
-        batchNumber: serialNumber.includes('-B') ? `GA-B${serialNumber.split('-B')[1]?.split('-')[0] || '20261109-002'}` : 'GA-B20261109-002',
-        productId: defaultProduct?.id || 'prod-active-air-1200',
-        productName: defaultProduct?.name || 'Grand Air Active Air Ceiling Fan (1200mm / 48")',
-        modelNumber: defaultProduct?.modelNumber || 'Active Air 1200mm',
-        category: 'ceiling_fan',
-        manufacturingDate: now.toISOString(),
-        plantLocation: 'Grand Air Main Plant #1 (Coimbatore)',
-        inspectorName: 'K. Rajesh (Lead QC Auditor)',
-        qcPassed: true,
-        qcStamp: 'QC-PASSED-ISO9001',
-        status: 'sold',
-        verificationCode: '8K92-M4P7',
-        qrPayload: JSON.stringify({
-          org: 'Grand Air Electronics Pvt Ltd',
-          brand: 'Grand Air',
-          product: defaultProduct?.name || 'Grand Air Active Air Ceiling Fan (1200mm / 48")',
-          model: defaultProduct?.modelNumber || 'Active Air 1200mm',
-          sn: serialNumber,
-          verifyUrl: `http://localhost:5174/?verify=${serialNumber}`
-        }),
-        specsSnapshot: defaultProduct?.specs || {
-          sweepMm: 1200,
-          rpm: 370,
-          powerWatts: 55,
-          color: 'Glossy Rich Brown / Black',
-          warrantyMonths: 24
-        },
-        warrantyExpiryDate: expiry.toISOString(),
-        notes: 'Registered and verified by customer QR scan',
-        scannedCount: 1,
-        lastScannedAt: now.toISOString(),
-        warrantyRegistration: registration
-      };
-
-      db.addUnits([newUnit]);
-      if (isDatabaseConnected()) {
-        try {
-          await UnitModel.create(newUnit);
-        } catch (e) {}
-      }
-      targetUnit = newUnit;
-      console.log(`✨ [AUTO-REGISTERED UNIT] Created unit ${serialNumber} in database for customer ${customerName}`);
-    }
-
-    // Trigger dual emails (Customer + Management) asynchronously so cloud firewalls / slow SMTP never block registration!
+    // Trigger dual emails asynchronously; never block registration on email delivery
     emailService.sendDualWarrantyRegistrationEmails({
       unit: targetUnit,
       registration
@@ -450,107 +512,116 @@ unitsRouter.post('/:serialNumber/register-warranty', publicApiRateLimiter, async
 
     res.json({
       success: true,
-      message: `Warranty registered successfully! Confirmation email dispatched to ${registration.customerEmail || customerName} and balajifansga@gmail.com.`,
+      message: 'Warranty registered successfully!',
       data: {
-        unit: targetUnit,
-        registration
+        serialNumber: targetUnit.serialNumber,
+        productName: targetUnit.productName,
+        warrantyExpiryDate: targetUnit.warrantyExpiryDate,
+        registration: {
+          customerName: registration.customerName,
+          customerPhone: registration.customerPhone,
+          customerEmail: registration.customerEmail,
+          customerAddress: registration.customerAddress,
+          registeredAt: registration.registeredAt
+        }
       }
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// GET stream raw QR PNG for label printing or physical scanners
+// GET stream raw QR PNG for label printing
 unitsRouter.get('/:serialNumber/qr.png', async (req: Request, res: Response) => {
   try {
-    const serialNumber = String(req.params.serialNumber).toUpperCase();
-    let qrPayload = '';
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const unit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
 
-    if (isDatabaseConnected()) {
-      const mongoUnit = await UnitModel.findOne({ serialNumber }).lean();
-      if (mongoUnit) qrPayload = mongoUnit.qrPayload;
-    }
-
-    if (!qrPayload) {
-      const unit = db.getUnitBySerial(serialNumber);
-      if (unit) qrPayload = unit.qrPayload;
-    }
-
-    if (!qrPayload) {
-      return res.status(404).json({ success: false, message: 'Unit not found' });
+    if (!unit?.qrPayload) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Unit not found' });
     }
 
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Content-Disposition', `inline; filename="QR-${serialNumber}.png"`);
 
-    await QRCode.toFileStream(res, qrPayload, {
+    await QRCode.toFileStream(res, unit.qrPayload, {
       errorCorrectionLevel: 'M',
       margin: 2,
       width: 400
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// POST submit electrician cashback claim (mobile scan)
-unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Response) => {
+// POST submit electrician cashback claim (atomic, strictly requires existing unit, server-calculated reward)
+unitsRouter.post('/:serialNumber/claim-cashback', publicApiRateLimiter, async (req: Request, res: Response) => {
   try {
-    let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
-    const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
-    const serialNumber = match ? match[0].toUpperCase() : rawSerial.toUpperCase();
-
-    const { electricianName, electricianPhone, electricianUpiId, amount } = req.body;
-    if (!electricianName || !electricianPhone || !electricianUpiId) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'electricianName, electricianPhone, and electricianUpiId are required' 
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const parsed = ClaimCashbackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Valid electrician details and UPI ID are required'
       });
     }
 
-    // Resolve the unit's configured electrician cashback amount (from unit or product)
-    let existingUnit: any = null;
-    let defaultProduct: any = null;
-    if (isDatabaseConnected()) {
-      existingUnit = await UnitModel.findOne({ serialNumber }).lean();
-      if (existingUnit?.productId) {
-        defaultProduct = await ProductModel.findOne({ id: existingUnit.productId }).lean();
-      }
-      if (!defaultProduct) {
-        defaultProduct = await ProductModel.findOne().lean();
-      }
-    }
+    const { electricianName, electricianPhone, electricianUpiId } = parsed.data;
+
+    const existingUnit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
+
     if (!existingUnit) {
-      existingUnit = db.getUnitBySerial(serialNumber);
-    }
-    if (!defaultProduct) {
-      defaultProduct = db.getProducts()[0];
+      return res.status(404).json({
+        success: false,
+        code: 'SERIAL_NOT_FOUND',
+        message: `Serial number "${serialNumber}" is not a registered Grand Air manufactured unit.`
+      });
     }
 
-    // Enforce strict 1-time claim lock per fan serial number
+    if (existingUnit.status === 'qc_failed') {
+      return res.status(409).json({
+        success: false,
+        code: 'UNIT_INELIGIBLE',
+        message: 'This unit failed quality inspection and is not eligible for cashback.'
+      });
+    }
+
     if (
-      existingUnit?.electricianClaim &&
-      (existingUnit.electricianClaim.electricianName || existingUnit.electricianClaim.electricianPhone)
+      existingUnit.electricianClaim &&
+      (existingUnit.electricianClaim.claimedAt || existingUnit.electricianClaim.electricianPhone)
     ) {
       return res.status(409).json({
         success: false,
         alreadyClaimed: true,
-        message: `This token (${serialNumber}) is already used! Claimed by an electrician.`
+        code: 'ALREADY_CLAIMED',
+        message: `This token (${serialNumber}) is already used! Each fan can only be claimed once.`
       });
     }
 
+    let product: any = null;
+    if (isDatabaseConnected()) {
+      product = await ProductModel.findOne({ id: existingUnit.productId }).lean();
+    } else {
+      product = db.getProductById(existingUnit.productId);
+    }
+
+    // Server-side authoritative reward calculation (never trust client-supplied amount)
     const resolvedAmount =
-      existingUnit?.electricianAmount !== undefined
+      existingUnit.electricianAmount !== undefined
         ? Number(existingUnit.electricianAmount)
-        : defaultProduct?.electricianAmount !== undefined
-        ? Number(defaultProduct.electricianAmount)
-        : Number(amount) || 50;
+        : product?.electricianAmount !== undefined
+        ? Number(product.electricianAmount)
+        : 50;
 
     const claimData = {
-      electricianName: String(electricianName).trim(),
-      electricianPhone: String(electricianPhone).trim(),
-      electricianUpiId: String(electricianUpiId).trim(),
+      electricianName,
+      electricianPhone,
+      electricianUpiId,
       amount: resolvedAmount,
       redeemAmount: resolvedAmount,
       status: 'pending',
@@ -559,140 +630,200 @@ unitsRouter.post('/:serialNumber/claim-cashback', async (req: Request, res: Resp
     };
 
     let targetUnit: any = null;
-
     if (isDatabaseConnected()) {
-      try {
-        targetUnit = await UnitModel.findOneAndUpdate(
-          { serialNumber },
-          { 
-            $set: { 
-              electricianClaim: claimData 
-            } 
-          },
-          { new: true }
-        ).lean();
-      } catch (mongoErr: any) {
-        console.warn('MongoDB claim-cashback update warning:', mongoErr.message);
-      }
-    }
+      targetUnit = await UnitModel.findOneAndUpdate(
+        {
+          serialNumber,
+          'electricianClaim.claimedAt': { $exists: false }
+        },
+        { $set: { electricianClaim: claimData } },
+        { new: true }
+      ).lean();
 
-    if (!targetUnit) {
+      if (!targetUnit) {
+        return res.status(409).json({
+          success: false,
+          alreadyClaimed: true,
+          code: 'ALREADY_CLAIMED',
+          message: `This token (${serialNumber}) is already used!`
+        });
+      }
+    } else {
       targetUnit = db.updateUnit(serialNumber, {
         electricianClaim: claimData as any
       });
     }
 
-    // Auto-create unit if not in database yet (just like register-warranty does)
-    if (!targetUnit) {
-      const now = new Date();
-      const expiry = new Date(now);
-      expiry.setFullYear(expiry.getFullYear() + 2);
-
-      const newUnit: any = {
-        id: `unit-${serialNumber}`,
-        serialNumber,
-        batchId: `batch-auto-${serialNumber.slice(-8)}`,
-        batchNumber: serialNumber.includes('-B') ? `GA-B${serialNumber.split('-B')[1]?.split('-')[0] || '20261109-002'}` : 'GA-B20261109-002',
-        productId: defaultProduct?.id || 'prod-active-air-1200',
-        productName: defaultProduct?.name || 'Grand Air Active Air Ceiling Fan (1200mm / 48")',
-        modelNumber: defaultProduct?.modelNumber || 'Active Air 1200mm',
-        category: 'ceiling_fan',
-        manufacturingDate: now.toISOString(),
-        plantLocation: 'Grand Air Main Plant #1 (Coimbatore)',
-        inspectorName: 'K. Rajesh (Lead QC Auditor)',
-        qcPassed: true,
-        qcStamp: 'QC-PASSED-ISO9001',
-        status: 'manufactured',
-        verificationCode: '8K92-M4P7',
-        qrPayload: serialNumber,
-        specsSnapshot: defaultProduct?.specs || {
-          sweepMm: 1200,
-          rpm: 370,
-          powerWatts: 55,
-          color: 'Glossy Rich Brown / Black',
-          warrantyMonths: 24
-        },
-        warrantyExpiryDate: expiry.toISOString(),
-        electricianAmount: resolvedAmount,
-        notes: 'Electrician cashback claim submitted via mobile scan',
-        scannedCount: 1,
-        lastScannedAt: now.toISOString(),
-        electricianClaim: claimData
-      };
-
-      db.addUnits([newUnit]);
-      if (isDatabaseConnected()) {
-        try {
-          await UnitModel.create(newUnit);
-        } catch (e) {}
-      }
-      targetUnit = newUnit;
-    }
-
-    console.log(`⚡ [ELECTRICIAN CLAIM] Recorded claim for ${serialNumber} by ${electricianName} (${electricianUpiId})`);
-
     res.json({
       success: true,
-      message: 'Cashback claim submitted successfully! Details sent to Admin portal for approval.',
-      data: claimData,
-      unit: targetUnit
+      message: 'Cashback claim submitted successfully! Pending Admin approval.',
+      data: {
+        serialNumber,
+        amount: resolvedAmount,
+        status: 'pending',
+        claimedAt: claimData.claimedAt
+      }
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });
 
-// POST approve electrician cashback claim (Admin 1-click action)
-unitsRouter.post('/:serialNumber/approve-cashback', requireRole('admin', 'management'), async (req: Request, res: Response) => {
+// POST approve electrician cashback claim (Admin/Management only, does NOT invent a fake UTR)
+unitsRouter.post('/:serialNumber/approve-cashback', requireRole('admin', 'management'), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    let rawSerial = decodeURIComponent(String(req.params.serialNumber || '')).trim();
-    const match = rawSerial.match(/GA-[A-Z0-9]{2,4}-\d{6}-B\d{2,4}-\d{3,5}/i);
-    const serialNumber = match ? match[0].toUpperCase() : rawSerial.toUpperCase();
-
-    let unit: any = null;
-    if (isDatabaseConnected()) {
-      unit = await UnitModel.findOne({ serialNumber }).lean();
-    }
-    if (!unit) {
-      unit = db.getUnitBySerial(serialNumber);
-    }
-
-    if (!unit) {
-      return res.status(404).json({ success: false, message: 'Unit not found' });
-    }
-
-    const currentClaim = unit.electricianClaim || {};
-    const utrNumber = `GA-UTR-${Math.floor(100000 + Math.random() * 900000)}`;
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const actor = req.authUser?.sub || 'admin';
     const nowIso = new Date().toISOString();
 
+    const unit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
+
+    if (!unit) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Unit not found' });
+    }
+    if (!unit.electricianClaim?.claimedAt && !unit.electricianClaim?.electricianPhone) {
+      return res.status(400).json({ success: false, code: 'NO_CLAIM', message: 'No electrician cashback claim exists for this unit' });
+    }
+    if (unit.electricianClaim.status === 'paid') {
+      return res.status(409).json({ success: false, code: 'ALREADY_PAID', message: 'Claim has already been paid' });
+    }
+
     const approvedClaim = {
-      ...currentClaim,
+      ...unit.electricianClaim,
       status: 'approved',
       redeemStatus: 'approved',
-      utrNumber,
+      approvedBy: actor,
       approvedAt: nowIso
     };
 
-    if (isDatabaseConnected()) {
-      await UnitModel.findOneAndUpdate(
-        { serialNumber },
-        { $set: { electricianClaim: approvedClaim } }
-      );
-    }
-
-    const updated = db.updateUnit(serialNumber, {
-      electricianClaim: approvedClaim as any
-    });
-
-    console.log(`✅ [CASHBACK APPROVED] Admin approved ₹${approvedClaim.amount || 50} for ${serialNumber} -> UTR: ${utrNumber}`);
+    const updated = isDatabaseConnected()
+      ? await UnitModel.findOneAndUpdate(
+          { serialNumber },
+          { $set: { electricianClaim: approvedClaim } },
+          { new: true }
+        ).lean()
+      : db.updateUnit(serialNumber, { electricianClaim: approvedClaim as any });
 
     res.json({
       success: true,
-      message: `Cashback ₹${approvedClaim.amount || 50} approved and released to ${approvedClaim.electricianUpiId || 'UPI'}!`,
-      data: approvedClaim,
-      unit: updated || { ...unit, electricianClaim: approvedClaim }
+      message: 'Electrician cashback claim approved (awaiting bank/UPI payout confirmation).',
+      data: updated
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
+  }
+});
+
+// POST mark approved cashback claim as paid with a verified bank/UPI reference
+unitsRouter.post('/:serialNumber/mark-paid', requireRole('admin', 'management'), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const parsed = MarkCashbackPaidSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'A verified bank/UPI reference (utrNumber) is required'
+      });
+    }
+
+    const { utrNumber } = parsed.data;
+    const actor = req.authUser?.sub || 'admin';
+    const nowIso = new Date().toISOString();
+
+    const unit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
+
+    if (!unit || !unit.electricianClaim) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Claim not found' });
+    }
+    if (unit.electricianClaim.status === 'paid') {
+      return res.status(409).json({ success: false, code: 'ALREADY_PAID', message: 'Claim has already been marked paid' });
+    }
+    if (unit.electricianClaim.status !== 'approved' && unit.electricianClaim.status !== 'processing') {
+      return res.status(409).json({ success: false, code: 'NOT_APPROVED', message: 'Claim must be approved before marking paid' });
+    }
+
+    const paidClaim = {
+      ...unit.electricianClaim,
+      status: 'paid',
+      redeemStatus: 'paid',
+      utrNumber,
+      paidBy: actor,
+      paidAt: nowIso
+    };
+
+    const updated = isDatabaseConnected()
+      ? await UnitModel.findOneAndUpdate(
+          { serialNumber, 'electricianClaim.status': { $in: ['approved', 'processing'] } },
+          { $set: { electricianClaim: paidClaim } },
+          { new: true }
+        ).lean()
+      : db.updateUnit(serialNumber, { electricianClaim: paidClaim as any });
+
+    res.json({
+      success: true,
+      message: `Cashback payout confirmed with reference ${utrNumber}.`,
+      data: updated
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
+  }
+});
+
+// POST reject electrician cashback claim
+unitsRouter.post('/:serialNumber/reject-cashback', requireRole('admin', 'management'), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const serialNumber = extractSerialNumber(String(req.params.serialNumber));
+    const parsed = RejectCashbackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Rejection reason is required'
+      });
+    }
+
+    const actor = req.authUser?.sub || 'admin';
+    const nowIso = new Date().toISOString();
+
+    const unit = isDatabaseConnected()
+      ? await UnitModel.findOne({ serialNumber }).lean()
+      : db.getUnitBySerial(serialNumber);
+
+    if (!unit || !unit.electricianClaim) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Claim not found' });
+    }
+    if (unit.electricianClaim.status === 'paid') {
+      return res.status(409).json({ success: false, code: 'ALREADY_PAID', message: 'Cannot reject a claim that has already been paid' });
+    }
+
+    const rejectedClaim = {
+      ...unit.electricianClaim,
+      status: 'rejected',
+      redeemStatus: 'rejected',
+      rejectedBy: actor,
+      rejectedAt: nowIso,
+      rejectionReason: parsed.data.reason
+    };
+
+    const updated = isDatabaseConnected()
+      ? await UnitModel.findOneAndUpdate(
+          { serialNumber },
+          { $set: { electricianClaim: rejectedClaim } },
+          { new: true }
+        ).lean()
+      : db.updateUnit(serialNumber, { electricianClaim: rejectedClaim as any });
+
+    res.json({
+      success: true,
+      message: 'Cashback claim rejected.',
+      data: updated
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });

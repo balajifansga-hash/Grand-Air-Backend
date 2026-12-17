@@ -4,37 +4,9 @@ import { db } from '../data/db.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { ProductModel } from '../models/Product.js';
 import { requireAdmin, requireRole } from '../middleware/auth.js';
+import { CreateProductSchema, UpdateProductSchema } from '../validation/schemas.js';
 
 export const productsRouter = Router();
-
-const ALLOWED_PRODUCT_UPDATE_FIELDS = [
-  'name',
-  'category',
-  'sku',
-  'modelNumber',
-  'description',
-  'electricianAmount',
-  'imageUrl',
-  'specs',
-  'status'
-] as const;
-
-function pickProductUpdates(body: Record<string, any>): Record<string, any> {
-  const safe: Record<string, any> = {};
-  for (const key of ALLOWED_PRODUCT_UPDATE_FIELDS) {
-    if (body[key] !== undefined) {
-      safe[key] = body[key];
-    }
-  }
-  if (safe.electricianAmount !== undefined) {
-    const amt = Number(safe.electricianAmount);
-    if (!Number.isFinite(amt) || amt < 0 || amt > 10000) {
-      throw new Error('Invalid electricianAmount');
-    }
-    safe.electricianAmount = amt;
-  }
-  return safe;
-}
 
 // GET all products
 productsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (_req: Request, res: Response) => {
@@ -77,10 +49,15 @@ productsRouter.get('/:id', requireRole('admin', 'management', 'production', 'qua
 // POST new product
 productsRouter.post('/', requireRole('admin', 'production'), async (req: Request, res: Response) => {
   try {
-    const { name, category, sku, modelNumber, description, price, electricianAmount, imageUrl, specs, status } = req.body;
-    if (!name || !category) {
-      return res.status(400).json({ success: false, message: 'Name and category are required' });
+    const parsed = CreateProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Invalid product payload'
+      });
     }
+    const { name, category, sku, modelNumber, description, price, electricianAmount, imageUrl, specs, status } = parsed.data;
 
     const payload = {
       name,
@@ -89,19 +66,19 @@ productsRouter.post('/', requireRole('admin', 'production'), async (req: Request
       modelNumber: modelNumber || `GA-MODEL-${Date.now().toString().slice(-4)}`,
       description: description || '',
       price: Number(price) || 0,
-      electricianAmount: electricianAmount !== undefined && electricianAmount !== '' ? Number(electricianAmount) : 50,
+      electricianAmount: electricianAmount !== undefined ? Number(electricianAmount) : 50,
       imageUrl: imageUrl || '/active-air-fan.jpg',
-      specs: specs || {
-        sweepMm: 1200,
-        bladeCount: 3,
-        motorType: 'Heavy Duty 100% Copper Winding Motor',
-        rpm: 370,
-        powerWatts: 55,
-        airDeliveryCmm: 270,
-        voltage: '220V - 240V ~ 50Hz',
-        color: 'Glossy Rich Brown / Black',
-        hasRemote: false,
-        warrantyMonths: 24
+      specs: {
+        sweepMm: specs?.sweepMm ?? 1200,
+        bladeCount: specs?.bladeCount ?? 3,
+        motorType: specs?.motorType ?? 'Heavy Duty 100% Copper Winding Motor',
+        rpm: specs?.rpm ?? 370,
+        powerWatts: specs?.powerWatts ?? 55,
+        airDeliveryCmm: specs?.airDeliveryCmm ?? 270,
+        voltage: specs?.voltage ?? '220V - 240V ~ 50Hz',
+        color: specs?.color ?? 'Glossy Rich Brown / Black',
+        hasRemote: specs?.hasRemote ?? false,
+        warrantyMonths: specs?.warrantyMonths ?? 24
       },
       status: status || 'active'
     };
@@ -118,13 +95,21 @@ productsRouter.post('/', requireRole('admin', 'production'), async (req: Request
   }
 });
 
-// PUT update product (explicitly allowlisted fields to prevent mass assignment)
+// PUT update product (Zod strict schema + allowlisted fields to prevent mass assignment)
 productsRouter.put('/:id', requireRole('admin', 'production'), async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id).trim();
-    const safeUpdates = pickProductUpdates(req.body || {});
+    const parsed = UpdateProductSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Invalid or unexpected fields in update payload'
+      });
+    }
+    const safeUpdates = parsed.data;
     if (Object.keys(safeUpdates).length === 0) {
-      return res.status(400).json({ success: false, message: 'No valid updatable fields provided' });
+      return res.status(400).json({ success: false, code: 'VALIDATION_ERROR', message: 'No valid updatable fields provided' });
     }
     let updated: any = null;
 
@@ -140,7 +125,7 @@ productsRouter.put('/:id', requireRole('admin', 'production'), async (req: Reque
       }
     }
 
-    const localUpdated = db.updateProduct(id, safeUpdates);
+    const localUpdated = db.updateProduct(id, safeUpdates as any);
     if (!updated) {
       updated = localUpdated;
     }

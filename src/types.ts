@@ -41,11 +41,30 @@ export interface Product {
 
 export type UnitStatus = 
   | 'manufactured' 
+  | 'awaiting_qc'
   | 'qc_passed' 
+  | 'qc_failed'
   | 'packaged' 
   | 'dispatched' 
   | 'sold' 
   | 'in_service';
+
+export interface StatusHistoryEntry {
+  status: UnitStatus;
+  changedBy: string;
+  role: string;
+  reason?: string;
+  timestamp: string;
+}
+
+export type CashbackStatus =
+  | 'pending'
+  | 'under_review'
+  | 'approved'
+  | 'processing'
+  | 'paid'
+  | 'rejected'
+  | 'failed';
 
 export interface WarrantyRegistration {
   customerName: string;
@@ -65,10 +84,18 @@ export interface ElectricianClaim {
   electricianPhone: string;
   electricianUpiId: string;
   amount: number;
-  status: 'pending' | 'approved' | 'rejected';
+  redeemAmount?: number;
+  status: CashbackStatus | string;
+  redeemStatus?: CashbackStatus | string;
   utrNumber?: string;
   claimedAt: string;
+  approvedBy?: string;
   approvedAt?: string;
+  paidBy?: string;
+  paidAt?: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
 }
 
 export interface ProductUnit {
@@ -99,6 +126,7 @@ export interface ProductUnit {
   warrantyExpiryDate: string;
   electricianAmount?: number;
   notes?: string;
+  statusHistory?: StatusHistoryEntry[];
   scannedCount: number;
   lastScannedAt?: string;
   warrantyRegistration?: WarrantyRegistration;
