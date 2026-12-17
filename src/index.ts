@@ -1,14 +1,18 @@
 import express from 'express';
+import crypto from 'crypto';
 import cors from 'cors';
+import helmet from 'helmet';
 import { db } from './data/db.js';
-import { connectMongoDB, isDatabaseConnected } from './config/db.js';
+import { connectMongoDB, disconnectMongoDB, isDatabaseConnected } from './config/db.js';
 import { productsRouter } from './routes/products.js';
 import { batchesRouter } from './routes/batches.js';
 import { unitsRouter } from './routes/units.js';
 import { verifyRouter } from './routes/verify.js';
 import { analyticsRouter } from './routes/analytics.js';
 import { authRouter } from './routes/auth.js';
+import { otpRouter } from './routes/otp.js';
 import { requireAdmin, requireRole } from './middleware/auth.js';
+import { requireDatabase } from './middleware/requireDb.js';
 import { ProductModel } from './models/Product.js';
 import { BatchModel } from './models/Batch.js';
 import { UnitModel } from './models/Unit.js';
@@ -17,6 +21,14 @@ import { emailService } from './services/email.js';
 const app = express();
 const PORT = process.env.PORT || 5000;
 const isProduction = process.env.NODE_ENV === 'production';
+
+// Trust Render's reverse proxy for accurate client IP in rate limiting
+app.set('trust proxy', 1);
+
+// Security headers
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
+}));
 
 const defaultAllowedOrigins = [
   'https://grand-air-frontend.vercel.app',
@@ -51,10 +63,12 @@ app.use(cors({
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ limit: '2mb', extended: true }));
 
-// Request logger
-app.use((req, _res, next) => {
-  const time = new Date().toLocaleTimeString();
-  console.log(`[${time}] ${req.method} ${req.url}`);
+// Request ID + structured logger (never logs credentials or sensitive bodies)
+app.use((req, res, next) => {
+  const reqId = crypto.randomUUID().slice(0, 8);
+  res.setHeader('X-Request-Id', reqId);
+  const time = new Date().toISOString();
+  console.log(`[${time}] [${reqId}] ${req.method} ${req.path}`);
   next();
 });
 
@@ -79,13 +93,32 @@ const apiInfoHandler = (_req: express.Request, res: express.Response) => {
 app.get('/', apiInfoHandler);
 app.get('/api', apiInfoHandler);
 
-// Health check
+// Health & readiness checks
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'online',
     service: 'Grand Air Electronics Manufacturing API',
     database: isDatabaseConnected() ? 'MongoDB Atlas (Cloud)' : 'Local File Storage',
     version: '2.0.0',
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/api/health/ready', (_req, res) => {
+  const dbReady = isDatabaseConnected();
+  if (isProduction && !dbReady) {
+    res.status(503).json({
+      success: false,
+      ready: false,
+      database: 'disconnected',
+      timestamp: new Date().toISOString()
+    });
+    return;
+  }
+  res.json({
+    success: true,
+    ready: true,
+    database: dbReady ? 'connected' : 'dev-local',
     timestamp: new Date().toISOString()
   });
 });
@@ -125,11 +158,12 @@ app.get('/api/backup', requireAdmin, (_req, res) => {
 
 // API Routes
 app.use('/api/auth', authRouter);
-app.use('/api/products', productsRouter);
-app.use('/api/batches', batchesRouter);
-app.use('/api/units', unitsRouter);
-app.use('/api/verify', verifyRouter);
-app.use('/api/analytics', analyticsRouter);
+app.use('/api/otp', otpRouter);
+app.use('/api/products', requireDatabase, productsRouter);
+app.use('/api/batches', requireDatabase, batchesRouter);
+app.use('/api/units', requireDatabase, unitsRouter);
+app.use('/api/verify', requireDatabase, verifyRouter);
+app.use('/api/analytics', requireDatabase, analyticsRouter);
 
 // Get sent email notification history (Admin & Management only)
 app.get('/api/emails', requireRole('admin', 'management'), (_req, res) => {
@@ -149,11 +183,10 @@ app.get('/api/test-email', requireAdmin, async (req, res) => {
     res.json({
       success: result.success,
       message: result.success 
-        ? `✅ Live email successfully delivered to ${targetEmail} via ${result.method || 'Gmail SMTP'}`
-        : `❌ Email delivery failed: ${result.error}`,
+        ? `Live email delivered to ${targetEmail} via ${result.provider || 'SMTP'}`
+        : `Email delivery failed: ${result.error}`,
       targetEmail,
-      method: result.method,
-      response: result.response,
+      provider: result.provider,
       error: result.error,
       timestamp: new Date().toISOString()
     });

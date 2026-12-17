@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
-import { ProductCategory, UnitStatus } from '../types.js';
+import { ProductCategory, UnitStatus, StatusHistoryEntry } from '../types.js';
 
 export interface IUnit extends Document {
   id: string;
@@ -29,6 +29,7 @@ export interface IUnit extends Document {
   warrantyExpiryDate: string;
   electricianAmount?: number;
   notes?: string;
+  statusHistory?: StatusHistoryEntry[];
   scannedCount: number;
   lastScannedAt?: string;
   warrantyRegistration?: {
@@ -48,10 +49,18 @@ export interface IUnit extends Document {
     electricianPhone: string;
     electricianUpiId: string;
     amount: number;
+    redeemAmount?: number;
     status: string;
+    redeemStatus?: string;
     utrNumber?: string;
     claimedAt: string;
+    approvedBy?: string;
     approvedAt?: string;
+    paidBy?: string;
+    paidAt?: string;
+    rejectedBy?: string;
+    rejectedAt?: string;
+    rejectionReason?: string;
   };
 }
 
@@ -75,7 +84,7 @@ const UnitSchema = new Schema<IUnit>({
   qcStamp: { type: String, default: 'QC-PASSED-ISO9001', maxlength: 64 },
   status: {
     type: String,
-    enum: ['manufactured', 'qc_passed', 'packaged', 'dispatched', 'sold', 'in_service'],
+    enum: ['manufactured', 'awaiting_qc', 'qc_passed', 'qc_failed', 'packaged', 'dispatched', 'sold', 'in_service'],
     default: 'manufactured',
     index: true
   },
@@ -92,6 +101,13 @@ const UnitSchema = new Schema<IUnit>({
   warrantyExpiryDate: { type: String, required: true, maxlength: 64 },
   electricianAmount: { type: Number, default: 50, min: 0, max: 10000 },
   notes: { type: String, maxlength: 500 },
+  statusHistory: [{
+    status: { type: String, required: true },
+    changedBy: { type: String, required: true, maxlength: 64 },
+    role: { type: String, required: true, maxlength: 32 },
+    reason: { type: String, maxlength: 300 },
+    timestamp: { type: String, required: true }
+  }],
   scannedCount: { type: Number, default: 0, min: 0 },
   lastScannedAt: { type: String, maxlength: 64 },
   warrantyRegistration: {
@@ -112,11 +128,17 @@ const UnitSchema = new Schema<IUnit>({
     electricianUpiId: { type: String, maxlength: 100 },
     amount: { type: Number, default: 50, min: 0, max: 10000 },
     redeemAmount: { type: Number, default: 50, min: 0, max: 10000 },
-    status: { type: String, enum: ['pending', 'approved', 'paid', 'rejected'], default: 'pending' },
-    redeemStatus: { type: String, enum: ['pending', 'approved', 'paid', 'rejected'], default: 'pending' },
+    status: { type: String, enum: ['pending', 'under_review', 'approved', 'processing', 'paid', 'rejected', 'failed'], default: 'pending' },
+    redeemStatus: { type: String, enum: ['pending', 'under_review', 'approved', 'processing', 'paid', 'rejected', 'failed'], default: 'pending' },
     utrNumber: { type: String, maxlength: 64 },
     claimedAt: { type: String, maxlength: 64 },
-    approvedAt: { type: String, maxlength: 64 }
+    approvedBy: { type: String, maxlength: 64 },
+    approvedAt: { type: String, maxlength: 64 },
+    paidBy: { type: String, maxlength: 64 },
+    paidAt: { type: String, maxlength: 64 },
+    rejectedBy: { type: String, maxlength: 64 },
+    rejectedAt: { type: String, maxlength: 64 },
+    rejectionReason: { type: String, maxlength: 300 }
   }
 }, { timestamps: true });
 

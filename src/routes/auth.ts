@@ -4,6 +4,7 @@ import {
   authenticateUserCredentials,
   isAuthConfigured,
   requireAuth,
+  revokeToken,
   signAuthToken
 } from '../middleware/auth.js';
 import { loginRateLimiter } from '../middleware/rateLimit.js';
@@ -53,7 +54,12 @@ authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res: Response) =>
   });
 });
 
-// POST /api/auth/logout
-authRouter.post('/logout', (_req: Request, res: Response) => {
-  res.json({ success: true, message: 'Logged out' });
+// POST /api/auth/logout - revoke active token
+authRouter.post('/logout', (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (match?.[1]) {
+    revokeToken(match[1].trim());
+  }
+  res.json({ success: true, message: 'Logged out and session revoked' });
 });

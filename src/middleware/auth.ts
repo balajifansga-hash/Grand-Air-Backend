@@ -2,10 +2,14 @@ import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 
 export type UserRole = 'admin' | 'management' | 'production' | 'quality_control';
+export type PortalRole = 'customer' | 'electrician';
 
 export interface AuthTokenPayload {
   sub: string;
-  role: UserRole;
+  role: UserRole | PortalRole;
+  iss?: string;
+  aud?: string;
+  jti?: string;
   iat: number;
   exp: number;
 }
@@ -21,7 +25,17 @@ interface ConfiguredUser {
   passwordPlain?: string;
 }
 
-const VALID_ROLES: UserRole[] = ['admin', 'management', 'production', 'quality_control'];
+const VALID_ROLES: Array<UserRole | PortalRole> = ['admin', 'management', 'production', 'quality_control'];
+const TOKEN_ISSUER = 'grand-air-api';
+const TOKEN_AUDIENCE = 'grand-air-portal';
+const revokedTokenIds = new Map<string, number>();
+
+export function revokeToken(token: string): void {
+  const payload = verifyAuthToken(token, { allowPortalRoles: true });
+  if (payload?.jti) {
+    revokedTokenIds.set(payload.jti, payload.exp);
+  }
+}
 
 // Ephemeral fallback secret for local dev if AUTH_SECRET is not set (never a hardcoded static string)
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString('hex');
@@ -131,6 +145,9 @@ export function signAuthToken(username: string, role: UserRole, ttlSeconds = 60 
     JSON.stringify({
       sub: username,
       role,
+      iss: TOKEN_ISSUER,
+      aud: TOKEN_AUDIENCE,
+      jti: crypto.randomUUID(),
       iat: now,
       exp: now + ttlSeconds
     } satisfies AuthTokenPayload)
@@ -145,7 +162,34 @@ export function signAuthToken(username: string, role: UserRole, ttlSeconds = 60 
   return `${signingInput}.${base64UrlEncode(sig)}`;
 }
 
-export function verifyAuthToken(token: string): AuthTokenPayload | null {
+export function signPortalToken(identifier: string, role: PortalRole, ttlSeconds = 60 * 60 * 12): string {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      sub: identifier.toLowerCase(),
+      role,
+      iss: TOKEN_ISSUER,
+      aud: TOKEN_AUDIENCE,
+      jti: crypto.randomUUID(),
+      iat: now,
+      exp: now + ttlSeconds
+    } satisfies AuthTokenPayload)
+  );
+
+  const signingInput = `${header}.${payload}`;
+  const sig = crypto
+    .createHmac('sha256', getAuthSecret())
+    .update(signingInput)
+    .digest();
+
+  return `${signingInput}.${base64UrlEncode(sig)}`;
+}
+
+export function verifyAuthToken(
+  token: string,
+  options: { allowPortalRoles?: boolean } = {}
+): AuthTokenPayload | null {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
@@ -165,9 +209,16 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
     const payload = JSON.parse(base64UrlDecode(payloadB64).toString('utf8')) as AuthTokenPayload;
     const now = Math.floor(Date.now() / 1000);
 
+    const allowedRoles = options.allowPortalRoles
+      ? [...VALID_ROLES, 'customer', 'electrician']
+      : VALID_ROLES;
+
     if (
       !payload ||
-      !VALID_ROLES.includes(payload.role) ||
+      !allowedRoles.includes(payload.role) ||
+      (payload.iss && payload.iss !== TOKEN_ISSUER) ||
+      (payload.aud && payload.aud !== TOKEN_AUDIENCE) ||
+      (payload.jti && revokedTokenIds.has(payload.jti)) ||
       typeof payload.exp !== 'number' ||
       payload.exp <= now
     ) {
@@ -203,7 +254,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
 export function requireRole(...allowedRoles: UserRole[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
     requireAuth(req, res, () => {
-      const role = req.authUser?.role;
+      const role = req.authUser?.role as UserRole | undefined;
       if (!role || !allowedRoles.includes(role)) {
         res.status(403).json({
           success: false,

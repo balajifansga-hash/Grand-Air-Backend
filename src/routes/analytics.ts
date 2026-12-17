@@ -12,14 +12,30 @@ export const analyticsRouter = Router();
 analyticsRouter.get('/', requireRole('admin', 'management', 'production', 'quality_control'), async (_req: Request, res: Response) => {
   try {
     if (isDatabaseConnected()) {
-      const [productsCount, batchesCount, units] = await Promise.all([
+      const nowIso = new Date().toISOString();
+      const [productsCount, batchesCount, agg] = await Promise.all([
         ProductModel.countDocuments(),
         BatchModel.countDocuments(),
-        UnitModel.find().lean()
+        UnitModel.aggregate([
+          {
+            $group: {
+              _id: '$category',
+              total: { $sum: 1 },
+              activeWarranty: {
+                $sum: {
+                  $cond: [{ $gt: ['$warrantyExpiryDate', nowIso] }, 1, 0]
+                }
+              },
+              passedQc: {
+                $sum: { $cond: ['$qcPassed', 1, 0] }
+              }
+            }
+          }
+        ])
       ]);
 
       const categoryBreakdown: Record<ProductCategory, number> = {
-        ceiling_fan: units.length,
+        ceiling_fan: 0,
         table_fan: 0,
         pedestal_fan: 0,
         exhaust_fan: 0,
@@ -27,16 +43,27 @@ analyticsRouter.get('/', requireRole('admin', 'management', 'production', 'quali
         industrial_fan: 0
       };
 
-      const now = new Date();
-      const activeWarranty = units.filter(u => new Date(u.warrantyExpiryDate) > now).length;
-      const passedQc = units.filter(u => u.qcPassed).length;
-      const qcPassRate = units.length > 0 ? Math.round((passedQc / units.length) * 100) : 100;
+      let totalUnits = 0;
+      let activeWarranty = 0;
+      let passedQc = 0;
+
+      for (const row of agg) {
+        const cat = row._id as ProductCategory;
+        if (cat in categoryBreakdown) {
+          categoryBreakdown[cat] = row.total;
+        }
+        totalUnits += row.total;
+        activeWarranty += row.activeWarranty;
+        passedQc += row.passedQc;
+      }
+
+      const qcPassRate = totalUnits > 0 ? Math.round((passedQc / totalUnits) * 100) : 100;
 
       return res.json({
         success: true,
         data: {
           totalProducts: productsCount,
-          totalUnitsManufactured: units.length,
+          totalUnitsManufactured: totalUnits,
           totalBatches: batchesCount,
           activeWarrantyCount: activeWarranty,
           qcPassRate,
@@ -48,6 +75,6 @@ analyticsRouter.get('/', requireRole('admin', 'management', 'production', 'quali
     const summary = db.getAnalytics();
     res.json({ success: true, data: summary });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: err.message });
   }
 });

@@ -4,7 +4,8 @@ import { isDatabaseConnected } from '../config/db.js';
 import { BatchModel } from '../models/Batch.js';
 import { UnitModel } from '../models/Unit.js';
 import { manufactureProductBatch } from '../services/manufacturing.js';
-import { requireRole } from '../middleware/auth.js';
+import { AuthenticatedRequest, requireRole } from '../middleware/auth.js';
+import { ManufactureBatchSchema } from '../validation/schemas.js';
 
 export const batchesRouter = Router();
 
@@ -49,21 +50,28 @@ batchesRouter.get('/:id', requireRole('admin', 'management', 'production', 'qual
 });
 
 // POST manufacture new batch of fans (e.g., 5 Ceiling Fans)
-batchesRouter.post('/manufacture', requireRole('admin', 'production'), async (req: Request, res: Response) => {
+batchesRouter.post('/manufacture', requireRole('admin', 'production'), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { productId, quantity, plantLocation, assemblyLine, inspectorName, notes } = req.body;
-    const qty = Number(quantity);
-    if (!productId || !Number.isInteger(qty) || qty < 1 || qty > 1000) {
-      return res.status(400).json({ success: false, message: 'Valid productId and integer quantity (1-1000) are required' });
+    const parsed = ManufactureBatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Valid productId and integer quantity (1-1000) are required'
+      });
     }
+    const { productId, quantity, plantLocation, assemblyLine, inspectorName, notes, idempotencyKey } = parsed.data;
 
     const result = await manufactureProductBatch({
       productId,
-      quantity: Number(quantity),
+      quantity,
       plantLocation,
       assemblyLine,
       inspectorName,
-      notes
+      notes,
+      idempotencyKey,
+      actor: req.authUser?.sub || 'production',
+      actorRole: req.authUser?.role || 'production'
     });
 
     res.status(201).json({
